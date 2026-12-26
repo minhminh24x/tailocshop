@@ -1,246 +1,116 @@
 #!/bin/bash
 # ============================================
-# TaiLocShop - Complete VPS Deploy Script
-# Includes PostgreSQL installation on VPS
+# TaiLocShop - Initial VPS Provisioning Script
+# Prompts/reads secrets from environment (never hardcoded)
 # ============================================
 
-set -e
-echo "🚀 TaiLocShop Complete Deploy Script"
+set -euo pipefail
+echo "🚀 TaiLocShop VPS Provisioning Script"
 echo "====================================="
 
-# Configuration
-DOMAIN="api.minhminh24x.me"
-FRONTEND_URL="https://shop.minhminh24x.me"
-DB_NAME="tailocshop"
-DB_USER="tailocshop_user"
-DB_PASS="TaiLocShop2024SecureDB!"
-JWT_SECRET=$(openssl rand -hex 64)
+DOMAIN="${DOMAIN:-api.minhminh24x.me}"
+FRONTEND_URL="${FRONTEND_URL:-https://shop.minhminh24x.me}"
+DB_NAME="${DB_NAME:-tailocshop}"
+DB_USER="${DB_USER:-tailocshop_user}"
+DB_PASS="${DB_PASS:-$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9!@#%^*' | head -c 24)}"
+JWT_SECRET="${JWT_SECRET_KEY:-$(openssl rand -hex 64)}"
+EMAIL_USERNAME="${EMAIL_USERNAME:-}"
+EMAIL_PASSWORD="${EMAIL_PASSWORD:-}"
 
-# Colors
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m'
-
-# ============================================
-# Step 1: Cleanup
-# ============================================
-echo -e "${YELLOW}[1/9] Cleaning up old applications...${NC}"
-pkill -f "node" 2>/dev/null || true
-pkill -f "python" 2>/dev/null || true
-pkill -f "gunicorn" 2>/dev/null || true
-pm2 kill 2>/dev/null || true
-rm -rf /var/www/tailocshop-backend 2>/dev/null || true
-rm -rf /root/bot* /root/python* 2>/dev/null || true
-crontab -r 2>/dev/null || true
-echo -e "${GREEN}✓ Cleanup done${NC}"
-
-# ============================================
-# Step 2: Update system & install dependencies
-# ============================================
-echo -e "${YELLOW}[2/9] Installing system dependencies...${NC}"
-apt update
-apt install -y curl git nginx certbot python3-certbot-nginx ufw
-
-# Install Node.js 20
-if ! command -v node &> /dev/null || [[ $(node -v) != v20* ]]; then
-    curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
-    apt install -y nodejs
+if [ -z "$EMAIL_USERNAME" ] || [ -z "$EMAIL_PASSWORD" ]; then
+  echo "⚠️  EMAIL_USERNAME / EMAIL_PASSWORD not set in environment."
+  read -r -p "Enter EMAIL_USERNAME (SMTP Gmail): " EMAIL_USERNAME
+  read -r -s -p "Enter EMAIL_PASSWORD (Gmail App Password): " EMAIL_PASSWORD
+  echo ""
 fi
 
-# Install PM2
+echo "[1/7] Installing system packages..."
+apt-get update
+apt-get install -y curl git nginx certbot python3-certbot-nginx ufw postgresql postgresql-contrib
+
+if ! command -v node >/dev/null 2>&1; then
+  curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+  apt-get install -y nodejs
+fi
+
 npm install -g pm2
 
-echo "Node: $(node -v), NPM: $(npm -v)"
-echo -e "${GREEN}✓ Dependencies installed${NC}"
-
-# ============================================
-# Step 3: Install PostgreSQL
-# ============================================
-echo -e "${YELLOW}[3/9] Installing PostgreSQL...${NC}"
-
-if ! command -v psql &> /dev/null; then
-    apt install -y postgresql postgresql-contrib
-fi
-
-# Start PostgreSQL
+echo "[2/7] Configuring PostgreSQL..."
 systemctl start postgresql
 systemctl enable postgresql
 
-# Create database and user
-sudo -u postgres psql <<EOF
--- Drop existing if any
-DROP DATABASE IF EXISTS $DB_NAME;
-DROP USER IF EXISTS $DB_USER;
-
--- Create user and database
-CREATE USER $DB_USER WITH PASSWORD '$DB_PASS';
-CREATE DATABASE $DB_NAME OWNER $DB_USER;
-GRANT ALL PRIVILEGES ON DATABASE $DB_NAME TO $DB_USER;
-
--- Allow connections
-ALTER USER $DB_USER CREATEDB;
-\q
+sudo -u postgres psql -v ON_ERROR_STOP=1 <<EOF
+DO \$\$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${DB_USER}') THEN
+    CREATE USER ${DB_USER} WITH PASSWORD '${DB_PASS}';
+  END IF;
+END
+\$\$;
+SELECT 'CREATE DATABASE ${DB_NAME} OWNER ${DB_USER}'
+WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '${DB_NAME}')\gexec
+GRANT ALL PRIVILEGES ON DATABASE ${DB_NAME} TO ${DB_USER};
 EOF
 
-echo -e "${GREEN}✓ PostgreSQL installed and configured${NC}"
-echo "  Database: $DB_NAME"
-echo "  User: $DB_USER"
-
-# ============================================
-# Step 4: Clone repository
-# ============================================
-echo -e "${YELLOW}[4/9] Cloning repository...${NC}"
+echo "[3/7] Cloning repository..."
 mkdir -p /var/www/tailocshop-backend
 cd /var/www/tailocshop-backend
-git clone https://github.com/minhminh24x/tailocshop.git .
+if [ ! -d ".git" ]; then
+  git clone https://github.com/minhminh24x/tailocshop.git .
+fi
 
-echo -e "${GREEN}✓ Repository cloned${NC}"
-
-# ============================================
-# Step 5: Setup backend
-# ============================================
-echo -e "${YELLOW}[5/9] Setting up backend...${NC}"
+echo "[4/7] Installing backend dependencies..."
 cd /var/www/tailocshop-backend/backend
-npm install --production
+npm ci --omit=dev
 
-echo -e "${GREEN}✓ Dependencies installed${NC}"
-
-# ============================================
-# Step 6: Create production .env
-# ============================================
-echo -e "${YELLOW}[6/9] Creating environment file...${NC}"
-
-cat > .env << EOF
-# =====================================
-# PRODUCTION ENVIRONMENT
-# Auto-generated: $(date)
-# =====================================
+echo "[5/7] Writing protected .env file..."
+umask 077
+cat > .env <<EOF
 NODE_ENV=production
-
-# PostgreSQL on VPS
+PORT=8080
 DATABASE_URL="postgresql://${DB_USER}:${DB_PASS}@localhost:5432/${DB_NAME}"
-
-# JWT Secret (auto-generated, 64 bytes hex)
 JWT_SECRET_KEY="${JWT_SECRET}"
-
-# Email Configuration
 EMAIL_SERVICE="Gmail"
-EMAIL_USERNAME=loclm112.noreply@gmail.com
-EMAIL_PASSWORD=kolo pzhk uwcw ralv
-
-# Frontend URL for CORS
-FRONTEND_URL=${FRONTEND_URL}
+EMAIL_USERNAME="${EMAIL_USERNAME}"
+EMAIL_PASSWORD="${EMAIL_PASSWORD}"
+FRONTEND_URL="${FRONTEND_URL}"
 EOF
+chmod 600 .env
 
-echo -e "${GREEN}✓ Environment file created${NC}"
-
-# ============================================
-# Step 7: Run Prisma migrations
-# ============================================
-echo -e "${YELLOW}[7/9] Setting up database schema...${NC}"
+echo "[6/7] Applying Prisma migrations..."
 npx prisma generate
-npx prisma db push --accept-data-loss
+npx prisma migrate deploy
 
-# Run seed to populate initial data
-echo -e "${YELLOW}[7b/9] Seeding database with initial data...${NC}"
-npx prisma db seed
-
-echo -e "${GREEN}✓ Database schema created and seeded${NC}"
-
-# ============================================
-# Step 8: Configure Nginx
-# ============================================
-echo -e "${YELLOW}[8/9] Configuring Nginx...${NC}"
-
-cat > /etc/nginx/sites-available/tailocshop << EOF
+echo "[7/7] Configuring Nginx, Firewall & PM2..."
+cat > /etc/nginx/sites-available/tailocshop <<EOF
 server {
     listen 80;
-    server_name $DOMAIN;
+    server_name ${DOMAIN};
 
     location / {
-        proxy_pass http://localhost:8080;
+        proxy_pass http://127.0.0.1:8080;
         proxy_http_version 1.1;
         proxy_set_header Upgrade \$http_upgrade;
-        proxy_set_header Connection 'upgrade';
+        proxy_set_header Connection "upgrade";
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_cache_bypass \$http_upgrade;
-        
-        # Timeouts
-        proxy_connect_timeout 60s;
-        proxy_send_timeout 60s;
-        proxy_read_timeout 60s;
     }
 }
 EOF
 
 ln -sf /etc/nginx/sites-available/tailocshop /etc/nginx/sites-enabled/
 rm -f /etc/nginx/sites-enabled/default
-nginx -t && systemctl restart nginx
+nginx -t && systemctl reload nginx
 
-echo -e "${GREEN}✓ Nginx configured${NC}"
-
-# ============================================
-# Step 9: Start with PM2
-# ============================================
-echo -e "${YELLOW}[9/9] Starting application...${NC}"
-
-cat > ecosystem.config.js << 'EOF'
-module.exports = {
-  apps: [{
-    name: 'tailocshop-backend',
-    script: 'server/index.js',
-    instances: 1,
-    autorestart: true,
-    watch: false,
-    max_memory_restart: '500M',
-    env: {
-      NODE_ENV: 'production',
-      PORT: 8080
-    }
-  }]
-};
-EOF
-
-pm2 start ecosystem.config.js
+pm2 start server/index.js --name tailocshop-backend --max-memory-restart 500M
 pm2 save
 pm2 startup
 
-echo -e "${GREEN}✓ Application started${NC}"
-
-# ============================================
-# Setup Firewall
-# ============================================
 ufw allow ssh
 ufw allow 'Nginx Full'
 ufw --force enable
 
-# ============================================
-# DONE!
-# ============================================
-echo ""
-echo -e "${GREEN}============================================${NC}"
-echo -e "${GREEN}🎉 DEPLOYMENT COMPLETED SUCCESSFULLY!${NC}"
-echo -e "${GREEN}============================================${NC}"
-echo ""
-echo "📍 API URL: http://$DOMAIN"
-echo ""
-echo "📊 Database Info:"
-echo "   Host: localhost:5432"
-echo "   Database: $DB_NAME"
-echo "   User: $DB_USER"
-echo ""
-echo "🔐 JWT Secret has been auto-generated"
-echo ""
-echo "📋 Next Steps:"
-echo "   1. Setup SSL: certbot --nginx -d $DOMAIN"
-echo "   2. Redeploy frontend on Vercel"
-echo ""
-echo "🛠️ Useful Commands:"
-echo "   pm2 status              - Check status"
-echo "   pm2 logs                - View logs"
-echo "   pm2 restart all         - Restart app"
-echo "   sudo -u postgres psql   - Access database"
-echo ""
+echo "✅ Deployment completed. Run: certbot --nginx -d ${DOMAIN}"

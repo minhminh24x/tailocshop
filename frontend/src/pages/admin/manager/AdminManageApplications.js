@@ -3,7 +3,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { toast } from 'react-hot-toast';
 import apiClient from '../../../services/apiClient';
 import Pagination from '../../../components/common/Pagination';
-import { FaSearch, FaCheck, FaTimes, FaEye } from 'react-icons/fa';
+import { FaCheck, FaTimes, FaEye } from 'react-icons/fa';
 import { Users, Store, Handshake } from 'lucide-react';
 
 export default function AdminManageApplications() {

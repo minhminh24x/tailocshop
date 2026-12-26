@@ -7,11 +7,10 @@ import {
   updateOrderAdmin,
   advanceOrderStatus,
   confirmPaymentAndComplete,
-  ORDER_STATUS_LABELS,
   getNextStatus
 } from '../../../services/adminOrderService.js';
 import { formatNumber } from '../../../utils/formatNumber.js';
-import { FaCoins, FaDollarSign, FaCheck, FaTimes, FaArrowRight, FaClock, FaCreditCard } from 'react-icons/fa';
+import { FaCoins, FaDollarSign, FaCheck, FaTimes, FaClock, FaCreditCard } from 'react-icons/fa';
 import OrderStatusStepper from '../../../components/order/OrderStatusStepper.js';
 import CancelOrderModal from '../../../components/staff/CancelOrderModal.js';
 
@@ -308,12 +307,12 @@ export default function AdminOrderDetailPage() {
         </div>
       </div>
 
-      {/* [MỚI] Modal hủy đơn hàng */}
+      {/* Modal hủy đơn hàng */}
       <CancelOrderModal
         isOpen={showCancelModal}
         onClose={() => setShowCancelModal(false)}
-        onConfirm={handleCancelOrder}
-        orderNumber={order?.orderNumber}
+        order={order}
+        onCancel={handleCancelOrder}
         isLoading={isUpdating}
       />
     </div>

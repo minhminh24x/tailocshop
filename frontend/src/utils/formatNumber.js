@@ -1,26 +1,27 @@
 // File: frontend/src/utils/formatNumber.js
-// [CODE MỚI]
 
 /**
- * Định dạng một số theo yêu cầu:
- * - Dùng dấu '.' làm phân cách hàng ngàn (ví dụ: 6.000)
- * - Dùng dấu '.' làm phân cách thập phân (ví dụ: 1.5)
- * - Tự động bỏ phần thập phân '.00' nếu là số nguyên
- * @param {number | string} value - Giá trị số cần định dạng
- * @returns {string} - Chuỗi đã định dạng
+ * Format numbers consistently in Vietnamese convention:
+ * - '.' for thousands separator (e.g., 6.000)
+ * - ',' for decimal separator (e.g., 1.234,5)
+ * - Strips trailing decimal zeros (e.g., 6000.00 -> "6.000")
+ * @param {number | string} value
+ * @returns {string}
  */
 export const formatNumber = (value) => {
   const num = parseFloat(value);
-  if (isNaN(num)) {
+  if (!Number.isFinite(num)) {
     return '0';
   }
 
-  // Chuyển số về chuỗi, tự động xử lý (1.50 -> "1.5", 6000.00 -> "6000")
-  let parts = num.toString().split('.');
+  const isNegative = num < 0;
+  const absNum = Math.abs(num);
+  // Normalize floating noise (e.g. 1.5000000000002)
+  const normalized = Math.round((absNum + Number.EPSILON) * 100) / 100;
+  const parts = normalized.toString().split('.');
 
-  // Thêm dấu chấm hàng ngàn cho phần nguyên
   parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  const formatted = parts.length > 1 ? `${parts[0]},${parts[1]}` : parts[0];
 
-  // Nối phần nguyên và phần thập phân (nếu có)
-  return parts.join('.');
+  return isNegative ? `-${formatted}` : formatted;
 };

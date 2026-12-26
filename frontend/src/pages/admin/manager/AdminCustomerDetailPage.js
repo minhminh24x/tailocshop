@@ -41,8 +41,8 @@ export default function AdminCustomerDetailPage() {
   // Tính số phiếu đã duyệt (cho Supplier)
   const approvedSubmissions = user.supplierSubmissions?.filter(s => s.status === 'APPROVED') || [];
   const totalItemsSubmitted = approvedSubmissions.reduce((sum, s) => {
-    // Tính tổng số lượng từ các details
-    const detailQty = s.details?.reduce((dSum, d) => dSum + d.quantity, 0) || 0;
+    const details = s.supplierSubmissionDetails || s.details || [];
+    const detailQty = details.reduce((dSum, d) => dSum + d.quantity, 0);
     return sum + detailQty;
   }, 0);
 
@@ -92,7 +92,7 @@ export default function AdminCustomerDetailPage() {
                 {(user.orders || []).map(order => (
                   <tr key={order.id} className="border-b border-white/5 hover:bg-slate-700/50">
                     <td className="p-4">
-                      <Link to={`/admin/order/${order.id}`} className="text-pink-400 hover:underline">
+                      <Link to={`/admin/orders/${order.id}`} className="text-pink-400 hover:underline">
                         {order.orderNumber}
                       </Link>
                     </td>

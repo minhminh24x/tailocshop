@@ -37,7 +37,7 @@ export default function VipLevelModal({ isOpen, onClose, onSave, vipLevelToEdit 
 
   const handleNumericChange = (e) => {
     const { name, value } = e.target;
-    const parsed = name === 'discountPercent' ? parseFloat(value) : parseInt(value);
+    const parsed = name === 'level' ? parseInt(value, 10) : parseFloat(value);
     setFormData((prev) => ({
       ...prev,
       [name]: isNaN(parsed) ? 0 : parsed,

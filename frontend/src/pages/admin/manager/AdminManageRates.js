@@ -115,7 +115,7 @@ export default function AdminManageRates() {
 
                 {/* Người cập nhật */}
                 <td className="px-4 py-3 text-gray-300">
-                  {rate.updatedBy?.username || 'N/A'}
+                  {rate.updatedBy?.inGameName || 'N/A'}
                 </td>
 
                 {/* Thời gian */}

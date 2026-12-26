@@ -1,11 +1,13 @@
 // File: server/lib/prisma.js
 import { PrismaClient } from '@prisma/client';
 
-// Khởi tạo Prisma Client
+const isDev = process.env.NODE_ENV === 'development';
+const logLevels = isDev && process.env.PRISMA_LOG_QUERIES === 'true'
+  ? ['query', 'warn', 'error']
+  : ['warn', 'error'];
+
 const prisma = new PrismaClient({
-  // Tùy chọn: Bật log để xem các câu truy vấn SQL thô
-  log: ['query', 'info', 'warn', 'error'],
+  log: logLevels,
 });
 
-// Xuất (export) instance của Prisma Client
 export default prisma;

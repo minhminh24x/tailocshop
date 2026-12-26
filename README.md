@@ -1,168 +1,77 @@
-# 🛒 TaiLocShop - E-commerce Platform
+# TaiLocShop — Gaming-Item E-commerce Platform
 
-**TaiLocShop** là một nền tảng thương mại điện tử Full-stack hiện đại, chuyên biệt cho việc giao dịch vật phẩm Game (In-game assets), được xây dựng với kiến trúc Scalable, bảo mật cao và tối ưu trải nghiệm người dùng.
+**TaiLocShop** là nền tảng thương mại điện tử Full-stack cho giao dịch vật phẩm Minecraft (KingMC - MegaEarth), hỗ trợ hệ thống đa đơn vị (`PIECE`, `STACK`, `SHULKER`), đa tiền tệ (`COIN` / `USD`), phân quyền RBAC 5 vai trò, cổng Nhà cung cấp và thông báo real-time.
 
-> **Project Link:** [shop.minhminh24x.me](https://shop.minhminh24x.me)  
-> **Author:** Lê Minh Lộc (MinhMinh24x)
-
----
-
-## 🚀 Tính Năng Nổi Bật (Key Features)
-
-### 1. Hệ thống người dùng & Phân quyền (Auth & RBAC)
-*   **Xác thực đa lớp:** Đăng ký/Đăng nhập bảo mật với JWT (Access/Refresh Token).
-*   **Email OTP:** Xác thực tài khoản qua Email (Nodemailer).
-*   **Role-based Access Control:** Phân quyền chi tiết cho `ADMIN`, `MANAGER`, `STAFF`, `SUPPLIER`, `CUSTOMER`.
-*   **VIP System:** Tự động thăng hạng VIP dựa trên tổng chi tiêu tích lũy, hưởng ưu đãi giảm giá riêng biệt.
-
-### 2. Quản lý Sản phẩm & Kho hàng (Inventory & Products)
-*   **Danh mục đa cấp:** Hỗ trợ cấu trúc danh mục Tree-structure (Cha-Con) không giới hạn.
-*   **Đa đơn vị tính:** Quản lý quy đổi linh hoạt giữa `Piece`, `Stack`, `Shulker Box`.
-*   **Real-time Inventory:** Tự động trừ kho khi có đơn hàng thành công, soft-reserve khi khách đặt.
-*   **Supplier Portal:** Cổng thông tin dành riêng cho Nhà cung cấp gửi phiếu nhập hàng, theo dõi trạng thái duyệt giá.
-
-### 3. Quy trình Đơn hàng & Thanh toán (Orders & Payments)
-*   **Đa tiền tệ:** Hỗ trợ thanh toán song song bằng `Coin` (Ingame) và `USD` (Donate).
-*   **Delivery Slots:** Khách hàng chủ động chọn khung giờ nhận hàng Ingame.
-*   **Order Tracking:** Theo dõi trạng thái đơn hàng realtime (`Pending` -> `Preparing` -> `Ready` -> `Completed`).
-*   **Lịch sử giao dịch:** Ghi log chi tiết mọi biến động tài sản.
-
-### 4. Tương tác & Tiện ích (UX/UI)
-*   **Voucher:** Hệ thống mã giảm giá (Theo % hoặc số tiền fix).
-*   **Wishlist:** Lưu sản phẩm yêu thích.
-*   **Review System:** Đánh giá sản phẩm và chất lượng phục vụ của Staff.
-*   **Responsive Design:** Giao diện tối ưu cho Desktop, Tablet và Mobile.
+- **Production Web:** https://shop.minhminh24x.me
+- **Production API:** https://api.minhminh24x.me
 
 ---
 
-## 🛠️ Tech Stack (Công Nghệ Sử Dụng)
+## Tính năng chính (Đã xác minh)
 
-### Frontend (Client-side)
-*   **Framework:** ReactJS (v18)
-*   **State Management:** Zustand (Nhẹ, nhanh, scalable).
-*   **Styling:** Tailwind CSS (Utility-first), Framer Motion (Complex Animations).
-*   **Routing:** React Router DOM v6.
-*   **Networking:** Axios (Interceptors để handle Token refresh).
-*   **Real-time:** Socket.io-client.
-
-### Backend (Server-side)
-*   **Runtime:** Node.js, Express.js.
-*   **Database:** PostgreSQL (Relational DB).
-*   **ORM:** Prisma (Type-safe database access).
-*   **Validations:** Zod (Schema validation).
-*   **Security:** Helmet, CORS, Bcryptjs, Express-slow-down (DDOS protection).
-*   **Logging:** Morgan.
+- **Xác thực & Bảo mật:** JWT HttpOnly cookies (`access_token` 30 phút + rotating `refresh_token` 7 ngày), xác thực Email OTP (CSPRNG + giới hạn 5 lần thử), mật khẩu mạnh, thu hồi phiên khi logout/đổi mật khẩu/ban, CSRF Origin protection, chống CSV Formula Injection.
+- **Phân quyền RBAC:** `ADMIN`, `MANAGER`, `STAFF`, `SUPPLIER`, `CUSTOMER` kiểm soát tập trung ở backend và socket handshake.
+- **Sản phẩm & Kho đa đơn vị:** Cây danh mục cha-con (chặn vòng lặp), quy đổi `PIECE` (1) / `STACK` (64) / `SHULKER` (1728), trừ/hoàn kho nguyên tử (chống bán vượt tồn kho), nhật ký kho thực (`/api/inventory/logs`) và điều chỉnh kho thủ công.
+- **Đơn hàng, VIP & Voucher:** Quy trình `PENDING → PREPARING → READY_FOR_DELIVERY → COMPLETED` / `CANCELLED`, áp dụng giảm giá VIP + Voucher nguyên tử trên phần thanh toán bằng Xu, khung giờ giao hàng, đánh giá đơn hàng 3 tiêu chí và đánh giá sản phẩm đã mua.
+- **Cổng Nhà cung cấp (Supplier Portal):** Tạo phiếu nhập hàng đa đơn vị, theo dõi trạng thái duyệt, Admin chốt giá và tự động cộng kho theo đúng hệ số đơn vị.
+- **Real-time Socket.io:** Thông báo đơn hàng mới, cập nhật trạng thái đơn và cảnh báo sắp hết hàng qua kết nối WebSocket có xác thực cookie.
 
 ---
 
-## 📂 Project Structure
+## Tech Stack
 
-```
-tailocshop/
-├── backend/                # Server Application
-│   ├── prisma/             # Database Schema & Migrations
-│   ├── server/
-│   │   ├── controllers/    # Request Handling Logic
-│   │   ├── middleware/     # Auth, Validation, Error Handling
-│   │   ├── routes/         # API Endpoint Definitions
-│   │   ├── services/       # Business Logic Layer
-│   │   ├── utils/          # Helper functions
-│   │   └── index.js        # Entry point
-│   ├── .env.example        # Environment Variables Template
-│   └── package.json
-│
-├── frontend/               # Client Application
-│   ├── public/
-│   ├── src/
-│   │   ├── assets/         # Images, Icons
-│   │   ├── components/     # Reusable UI Components
-│   │   ├── pages/          # Route Pages
-│   │   ├── store/          # Zustand State Store
-│   │   └── utils/          # Helper functions
-│   └── package.json
-│
-└── README.md
-```
+- **Frontend:** React 18, React Router v6, Zustand v5, TanStack React Query v5, Axios (refresh interceptor), Tailwind CSS 3, Framer Motion, Socket.io-client v4, `react-hot-toast`.
+- **Backend:** Node.js (v20+/v22), Express 5.1, Prisma ORM v6.19, PostgreSQL, Zod v3, Socket.io v4, Helmet, Express Rate Limit, Nodemailer.
 
 ---
 
-## ⚙️ Installation & Setup (Hướng dẫn Cài đặt)
+## Cài đặt & Chạy Local
 
-### Yêu cầu hệ thống (Prerequisites)
-*   **Node.js:** v16 trở lên.
-*   **PostgreSQL:** Đã cài đặt và tạo Database trống.
-*   **Git:** Để clone code.
+### Yêu cầu
+- Node.js >= 20
+- PostgreSQL >= 14
 
-### Bước 1: Clone dự án
-```bash
-git clone https://github.com/minhminh24x/tailocshop.git
-cd tailocshop
-```
-
-### Bước 2: Cài đặt Backend
+### 1. Backend
 ```bash
 cd backend
 npm install
-
-# Tạo file .env từ template
 cp .env.example .env
-# (Bạn cần điền thông tin Database URL, JWT Secret,... vào file .env)
-
-# Khởi tạo Database
-npx prisma migrate dev --name init
-npx prisma db seed # (Nếu có seed data)
-
-# Chạy Server (Dev mode)
+# Cấu hình DATABASE_URL, JWT_SECRET_KEY (>= 32 ký tự), EMAIL_USERNAME, EMAIL_PASSWORD
+npx prisma generate
+npx prisma migrate deploy
 npm run dev
 ```
+> Chỉ chạy `npx prisma db seed` trên môi trường development (script tự chặn chạy trên `NODE_ENV=production`).
 
-### Bước 3: Cài đặt Frontend
+### 2. Frontend
 ```bash
-# Mở terminal mới
 cd frontend
 npm install
-
-# Chạy Client
 npm start
 ```
-*Truy cập Website tại: `http://localhost:3000`*
 
 ---
 
-## 🔑 Environment Variables (.env)
+## Kiểm thử & Build
 
-Vui lòng tạo file `.env` trong thư mục `backend/` với các biến sau:
+```bash
+# Backend automated security & business logic tests (35 tests)
+cd backend && npm test
 
-```env
-PORT=5000
-DATABASE_URL="postgresql://user:password@localhost:5432/tailocshop_db"
-
-JWT_SECRET="your_super_secret_key"
-JWT_EXPIRE="30d"
-
-EMAIL_SERVICE="gmail"
-EMAIL_USER="your_email@gmail.com"
-EMAIL_PASS="your_app_password"
-
-CLIENT_URL="http://localhost:3000"
+# Frontend unit tests & production build
+cd frontend && npm test -- --watchAll=false && npm run build
 ```
 
 ---
 
-## 🤝 Contributing (Đóng góp)
-Dự án luôn hoan nghênh mọi sự đóng góp. Vui lòng tạo **Pull Request** hoặc mở **Issue** để báo lỗi/đề xuất tính năng.
+## Tài liệu kỹ thuật
 
-1. Fork dự án
-2. Tạo nhánh tính năng (`git checkout -b feature/AmazingFeature`)
-3. Commit thay đổi (`git commit -m 'Add some AmazingFeature'`)
-4. Push lên nhánh (`git push origin feature/AmazingFeature`)
-5. Mở Pull Request
-
----
-
-## 📜 License
-Dự án được phân phối dưới giấy phép **MIT License**. Xem file [LICENSE](LICENSE) để biết thêm chi tiết.
-
----
-
-**© 2024 TaiLocShop. Developed by MinhMinh24x.**
+- [Báo cáo kiểm toán & nâng cấp toàn diện (Tiếng Việt)](./BAO_CAO_KET_QUA.md)
+- [Kiến trúc hệ thống](./docs/SYSTEM_ARCHITECTURE.md)
+- [Kiến trúc Cơ sở dữ liệu](./docs/DATABASE_ARCHITECTURE.md)
+- [Tài liệu API](./docs/API_DOCUMENTATION.md)
+- [Bản đồ nghiệp vụ & Ma trận tính năng](./docs/BUSINESS_LOGIC_MAP.md)
+- [Báo cáo kiểm toán bảo mật](./docs/SECURITY_AUDIT.md)
+- [Nợ kỹ thuật, Quyết định, Kiểm thử & Lộ trình](./docs/ROADMAP_DECISIONS_TESTING.md)
+- [Hướng dẫn Deploy VPS](./backend/DEPLOY_VPS.md)
+- [Lịch sử thay đổi (CHANGELOG)](./CHANGELOG.md)

@@ -22,11 +22,10 @@ export default function WishlistButton({ itemId, className = '', size = 'md' }) 
         lg: 'w-6 h-6'
     };
 
-    // Kiểm tra trạng thái wishlist khi component mount
-    // [SỬA] Chỉ gọi API nếu user đã đăng nhập
+    const userId = user?.id;
+
     useEffect(() => {
-        // Không gọi API nếu chưa đăng nhập hoặc không có itemId
-        if (!user || !itemId) {
+        if (!userId || !itemId) {
             setInWishlist(false);
             return;
         }
@@ -35,14 +34,13 @@ export default function WishlistButton({ itemId, className = '', size = 'md' }) 
             try {
                 const { data } = await checkInWishlist(itemId);
                 setInWishlist(data.inWishlist);
-            } catch (error) {
-                // Quietly fail - set to false
+            } catch {
                 setInWishlist(false);
             }
         };
 
         checkStatus();
-    }, [itemId, user?.id]); // Chỉ dependency vào user.id để tránh re-render không cần thiết
+    }, [itemId, userId]);
 
     const handleToggle = async (e) => {
         e.preventDefault();

@@ -1,21 +1,15 @@
 // File: backend/server/controllers/user.controller.js
-
-import prisma from '../lib/prisma.js';
-import bcrypt from 'bcryptjs';
-import { userService } from '../service/user.service.js';
 import httpStatus from 'http-status';
+import prisma from '../lib/prisma.js';
+import { userService } from '../service/user.service.js';
 import asyncHandler from '../utils/asyncHandler.js';
-
-// --- HÀM CHO ADMIN ---
 
 const adminCreateUser = asyncHandler(async (req, res) => {
   const user = await userService.adminCreateUser(req.body);
   res.status(httpStatus.CREATED).send(user);
 });
 
-// [NÂNG CẤP] Hỗ trợ pagination và search
 const adminGetUsers = asyncHandler(async (req, res) => {
-  // Truyền toàn bộ query params: page, limit, roles, search
   const result = await userService.adminGetUsers(req.query);
   res.status(httpStatus.OK).send(result);
 });
@@ -26,16 +20,9 @@ const adminGetUserDetail = asyncHandler(async (req, res) => {
   res.status(httpStatus.OK).send(user);
 });
 
-
-// --- HÀM CHO USER ĐÃ XÁC THỰC ---
-
-/**
- * Lấy hồ sơ cá nhân của tôi (đã sửa lỗi)
- */
 const getMyProfile = asyncHandler(async (req, res) => {
   const userId = req.user.id;
 
-  // 1. Lấy thông tin user và VIP HIỆN TẠI
   const user = await prisma.user.findUnique({
     where: { id: userId },
     select: {
@@ -46,7 +33,7 @@ const getMyProfile = asyncHandler(async (req, res) => {
       totalSpentCoin: true,
       createdAt: true,
       mustChangePassword: true,
-      vipLevelInt: true, // [FIX] Cần có field này để relation hoạt động
+      vipLevelInt: true,
       vipLevel: {
         select: {
           level: true,
@@ -59,38 +46,22 @@ const getMyProfile = asyncHandler(async (req, res) => {
   });
 
   if (!user) {
-    return res.status(404).json({ message: 'Không tìm thấy người dùng' });
+    return res.status(httpStatus.NOT_FOUND).json({ message: 'Không tìm thấy người dùng' });
   }
 
-  // [DEBUG] Log user VIP data
-  console.log('[VIP DEBUG] getMyProfile:', {
-    userId: user.id,
-    inGameName: user.inGameName,
-    totalSpentCoin: user.totalSpentCoin,
-    vipLevel: user.vipLevel,
-  });
-
-  // 2. Tìm CẤP VIP TIẾP THEO
-  let nextVipLevel = null;
-  // [FIX] Dùng ?. (optional chaining) để an toàn nếu user.vipLevel là null
   const currentVipCoins = user.vipLevel?.coinThreshold || 0;
 
-  nextVipLevel = await prisma.vipLevel.findFirst({
+  const nextVipLevel = await prisma.vipLevel.findFirst({
     where: {
-      coinThreshold: {
-        gt: currentVipCoins,
-      },
+      coinThreshold: { gt: currentVipCoins },
     },
-    orderBy: {
-      coinThreshold: 'asc',
-    },
+    orderBy: { coinThreshold: 'asc' },
     select: {
       name: true,
       coinThreshold: true,
     },
   });
 
-  // [FIX] Nếu không có vipLevel, lấy VIP level 0 làm default
   let effectiveVipLevel = user.vipLevel;
   if (!effectiveVipLevel) {
     const defaultVip = await prisma.vipLevel.findUnique({
@@ -110,8 +81,7 @@ const getMyProfile = asyncHandler(async (req, res) => {
     };
   }
 
-  // 3. Gửi phản hồi
-  res.status(200).json({
+  res.status(httpStatus.OK).json({
     user: {
       ...user,
       totalCoinPurchased: user.totalSpentCoin,
@@ -122,25 +92,19 @@ const getMyProfile = asyncHandler(async (req, res) => {
     },
     nextVipLevel: nextVipLevel
       ? {
-        ...nextVipLevel,
-        requiredCoins: nextVipLevel.coinThreshold,
-      }
+          ...nextVipLevel,
+          requiredCoins: nextVipLevel.coinThreshold,
+        }
       : null,
   });
 });
 
-/**
- * Đổi mật khẩu
- */
 const changeMyPassword = asyncHandler(async (req, res) => {
   const userId = req.user.id;
   await userService.changeMyPassword(userId, req.body);
   res.status(httpStatus.OK).json({ message: 'Đổi mật khẩu thành công!' });
 });
 
-/**
- * [MỚI] Admin ban/unban user
- */
 const adminBanUser = asyncHandler(async (req, res) => {
   const { userId } = req.params;
   const result = await userService.adminBanUser(userId, req.body);
@@ -150,14 +114,11 @@ const adminBanUser = asyncHandler(async (req, res) => {
   });
 });
 
-
-// --- EXPORT CONTROLLER ---
-
 export const userController = {
   adminCreateUser,
   adminGetUsers,
   adminGetUserDetail,
   getMyProfile,
   changeMyPassword,
-  adminBanUser, // [MỚI]
+  adminBanUser,
 };

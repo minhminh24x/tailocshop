@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
 import { Handshake, ArrowLeft, CheckCircle, Star, Store, Gift, Users, MessageCircle } from 'lucide-react';
 import { useCurrencyStore } from '../store/currencyStore';
+import apiClient from '../services/apiClient';
 
 export default function RegisterPartnerPage() {
     const [formData, setFormData] = useState({
@@ -43,13 +44,24 @@ export default function RegisterPartnerPage() {
 
         try {
             setIsLoading(true);
-            // TODO: Gửi yêu cầu partnership lên backend
-            // await apiClient.post('/partnership/register', formData);
+            await apiClient.post('/applications', {
+                type: 'PARTNER',
+                email: formData.email,
+                inGameName: formData.ownerName,
+                discord: formData.discordUsername,
+                formData: {
+                    shopName: formData.shopName,
+                    shopDescription: formData.shopDescription,
+                    partnershipType: formData.partnershipType,
+                    experience: formData.experience,
+                    whyPartner: formData.whyPartner,
+                },
+            });
 
             setIsSubmitted(true);
             toast.success('Đăng ký đối tác thành công! Chúng tôi sẽ liên hệ sớm nhất.');
         } catch (error) {
-            toast.error(error.message || 'Đăng ký thất bại');
+            toast.error(error.response?.data?.message || 'Đăng ký thất bại');
         } finally {
             setIsLoading(false);
         }

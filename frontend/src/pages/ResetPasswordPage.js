@@ -57,8 +57,15 @@ export default function ResetPasswordPage() {
             return;
         }
 
-        if (newPassword.length < 6) {
-            toast.error('Mật khẩu phải có ít nhất 6 ký tự');
+        const passwordErrors = [];
+        if (newPassword.length < 8) passwordErrors.push('ít nhất 8 ký tự');
+        if (!/[A-Z]/.test(newPassword)) passwordErrors.push('1 chữ HOA');
+        if (!/[a-z]/.test(newPassword)) passwordErrors.push('1 chữ thường');
+        if (!/[0-9]/.test(newPassword)) passwordErrors.push('1 chữ số');
+        if (!/[!@#$%^&*(),.?":{}|<>_\-+=[\]\\/;'`~]/.test(newPassword)) passwordErrors.push('1 ký tự đặc biệt');
+
+        if (passwordErrors.length > 0) {
+            toast.error(`Mật khẩu yếu: cần ${passwordErrors.join(', ')}`);
             return;
         }
 
@@ -178,7 +185,7 @@ export default function ResetPasswordPage() {
                                     id="newPassword"
                                     value={newPassword}
                                     onChange={(e) => setNewPassword(e.target.value)}
-                                    placeholder="Ít nhất 6 ký tự"
+                                    placeholder="Ít nhất 8 ký tự (HOA, thường, số, ký tự đặc biệt)"
                                     className="w-full pl-10 pr-12 py-3 bg-gray-700 border border-gray-600 rounded-xl text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-pink-500 focus:border-transparent transition"
                                     disabled={isLoading}
                                 />

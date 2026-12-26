@@ -1,10 +1,11 @@
 // File: frontend/src/pages/MyOrderDetailPage.js
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { getMyOrderById } from '../services/orderService.js';
 import { formatNumber } from '../utils/formatNumber.js';
-import { FaCoins, FaDollarSign } from 'react-icons/fa';
+import { FaCoins, FaDollarSign, FaStar } from 'react-icons/fa';
 import OrderTimeline from '../components/order/OrderTimeline.js';
+import OrderReviewModal from '../components/order/OrderReviewModal.js';
 import { UNIT_LABELS } from '../utils/unitUtils.js';
 
 const formatStatus = (status) => {
@@ -30,20 +31,22 @@ export default function MyOrderDetailPage() {
   const [order, setOrder] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [isReviewModalOpen, setIsReviewModalOpen] = useState(false);
+
+  const fetchOrder = useCallback(async () => {
+    try {
+      const { data } = await getMyOrderById(id);
+      setOrder(data);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Không tìm thấy đơn hàng');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [id]);
 
   useEffect(() => {
-    const fetchOrder = async () => {
-      try {
-        const { data } = await getMyOrderById(id);
-        setOrder(data);
-      } catch (err) {
-        setError(err.response?.data?.message || 'Không tìm thấy đơn hàng');
-      } finally {
-        setIsLoading(false);
-      }
-    };
     fetchOrder();
-  }, [id]);
+  }, [fetchOrder]);
 
   if (isLoading) return <p className="text-center text-xl text-gray-300">Đang tải chi tiết đơn hàng...</p>;
   if (error) return <p className="text-center text-xl text-red-500">{error}</p>;
@@ -122,7 +125,7 @@ export default function MyOrderDetailPage() {
                   <div>
                     <p className="text-white font-semibold">
                       {detail.item?.name || '(Vật phẩm đã bị xóa)'}
-                      <span className="text-gray-400 font-normal ml-1">(x{formatNumber(detail.quantity)} {detail.unitAtPurchase || 'pcs'})</span>
+                      <span className="text-gray-400 font-normal ml-1">(x{formatNumber(detail.quantity)} {unitLabel})</span>
                     </p>
                     <p className="text-sm text-gray-400">
                       Đơn giá: {formatNumber(detail.priceAtPurchase)}
@@ -177,11 +180,55 @@ export default function MyOrderDetailPage() {
           </div>
         </div>
 
-        {/* [MỚI] Order Timeline */}
+        {order.notes && (
+          <div className="mt-4 p-3 bg-slate-700/40 border border-white/10 rounded-lg text-sm text-gray-300">
+            <strong className="text-white">Ghi chú / Mã ưu đãi:</strong> {order.notes}
+          </div>
+        )}
+
+        {/* Order Review CTA / Summary */}
+        {order.status === 'COMPLETED' && (
+          <div className="mt-6 p-4 rounded-xl bg-yellow-500/10 border border-yellow-500/30 flex flex-col sm:flex-row items-center justify-between gap-4">
+            {order.review ? (
+              <div className="text-sm text-gray-200">
+                <p className="font-bold text-yellow-400 flex items-center gap-2">
+                  <FaStar /> Bạn đã đánh giá đơn hàng này
+                </p>
+                <p className="text-gray-300 mt-1">
+                  Sản phẩm: {order.review.productRating}/5 • Dịch vụ: {order.review.serviceRating}/5 • Nhân viên: {order.review.staffRating}/5
+                </p>
+                {order.review.comment && <p className="text-gray-400 italic mt-1">"{order.review.comment}"</p>}
+              </div>
+            ) : (
+              <>
+                <div>
+                  <p className="font-bold text-yellow-400">Đơn hàng đã hoàn thành!</p>
+                  <p className="text-sm text-gray-300">Hãy đánh giá sản phẩm và chất lượng phục vụ của nhân viên.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsReviewModalOpen(true)}
+                  className="px-5 py-2.5 bg-gradient-to-r from-yellow-500 to-orange-500 hover:from-yellow-400 hover:to-orange-400 text-slate-900 font-bold rounded-xl transition flex items-center gap-2"
+                >
+                  <FaStar /> Đánh giá ngay
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Order Timeline */}
         <div className="mt-8">
           <OrderTimeline order={order} />
         </div>
       </div>
+
+      <OrderReviewModal
+        order={order}
+        isOpen={isReviewModalOpen}
+        onClose={() => setIsReviewModalOpen(false)}
+        onSuccess={fetchOrder}
+      />
     </div>
   );
 }

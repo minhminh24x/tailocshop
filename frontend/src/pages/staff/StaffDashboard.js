@@ -5,7 +5,6 @@ import { FaCheckCircle, FaCoins, FaClipboardList, FaChartLine, FaClock, FaExclam
 import { RefreshCw, TrendingUp, Package, Users } from 'lucide-react';
 import apiClient from '../../services/apiClient';
 import { formatNumber } from '../../utils/formatNumber';
-import toast from 'react-hot-toast';
 
 export default function StaffDashboard() {
     const [stats, setStats] = useState({

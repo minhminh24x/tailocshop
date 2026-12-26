@@ -1,30 +1,30 @@
 // File: frontend/src/components/auth/StaffProtectedRoute.js
 import React from 'react';
-import { Navigate, useLocation } from 'react-router-dom';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { useAuthStore } from '../../store/authStore';
 
-// [FIX] Nhận children prop để render StaffLayout đúng cách
 const StaffProtectedRoute = ({ children }) => {
-  const { user } = useAuthStore();
+  const { user, isAuthLoading } = useAuthStore();
   const location = useLocation();
-  const isStaffOrAdmin = user?.role === 'STAFF' || user?.role === 'ADMIN';
+  const isStaffOrAbove = ['STAFF', 'MANAGER', 'ADMIN'].includes(user?.role);
 
-  if (!user) {
-    return <Navigate to="/staff/login" replace />;
+  if (isAuthLoading) {
+    return <div className="flex justify-center items-center h-screen text-gray-300">Đang kiểm tra phiên đăng nhập...</div>;
   }
 
-  if (!isStaffOrAdmin) {
-    // Nếu đã login nhưng không phải Staff, đá về trang chủ
+  if (!user) {
+    return <Navigate to="/staff/login" state={{ from: location }} replace />;
+  }
+
+  if (!isStaffOrAbove) {
     return <Navigate to="/" replace />;
   }
 
-  // [MỚI] Nếu cần đổi mật khẩu và chưa ở trang change-password
   if (user.mustChangePassword && location.pathname !== '/change-password') {
     return <Navigate to="/change-password" replace />;
   }
 
-  // [FIX] Render children (StaffLayout) thay vì Outlet
-  return children;
+  return children ? children : <Outlet />;
 };
 
 export default StaffProtectedRoute;

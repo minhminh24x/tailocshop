@@ -30,26 +30,29 @@ export default function LoginPage() {
     }
 
     try {
-      // Gọi hàm login từ store
-      const redirectPath = await login({ email, password });
-
-      // [MỚI] Kiểm tra role - chỉ CUSTOMER mới được đăng nhập tại đây
+      const redirectPath = await login({ email, password }, { silentToast: true });
       const user = useAuthStore.getState().user;
 
-      if (user && user.role !== 'CUSTOMER') {
-        // Logout và thông báo lỗi
-        const logout = useAuthStore.getState().logout;
-        logout();
+      if (!user) {
+        toast.error(useAuthStore.getState().error || 'Đăng nhập thất bại');
+        return;
+      }
 
-        if (user.role === 'ADMIN') {
-          toast.error('Admin vui lòng đăng nhập tại /admin/login');
+      if (user.role !== 'CUSTOMER') {
+        await useAuthStore.getState().logout({ silentToast: true });
+
+        if (user.role === 'ADMIN' || user.role === 'MANAGER') {
+          toast.error('Admin/Manager vui lòng đăng nhập tại /admin/login');
         } else {
           toast.error('Staff/Supplier vui lòng đăng nhập tại /staff/login');
         }
         return;
       }
 
-      if (redirectPath) {
+      toast.success('Đăng nhập thành công!');
+      if (redirectPath === '/change-password') {
+        navigate('/change-password');
+      } else if (redirectPath) {
         const from = location.state?.from?.pathname;
         if (redirectPath === '/' && from) {
           navigate(from);
@@ -78,7 +81,7 @@ export default function LoginPage() {
               value={formData.email}
               onChange={handleChange}
               className="w-full px-4 py-2 bg-gray-700 border border-gray-600 rounded-lg text-white focus:outline-none focus:border-pink-500"
-              placeholder="admin@example.com"
+              placeholder="email@example.com"
               required
             />
           </div>

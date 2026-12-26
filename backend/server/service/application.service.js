@@ -1,133 +1,142 @@
 // File: backend/server/service/application.service.js
+import httpStatus from 'http-status';
 import prisma from '../lib/prisma.js';
 import ApiError from '../utils/ApiError.js';
-import httpStatus from 'http-status';
+import { parsePagination } from '../utils/pagination.js';
+import { sanitizeEmail, sanitizeInGameName } from '../utils/sanitize.js';
 
-/**
- * Submit a new application
- * @param {object} applicationData - { type, email, inGameName, discord, formData }
- * @returns {Promise<Application>}
- */
+const VALID_TYPES = ['STAFF', 'SUPPLIER', 'PARTNER'];
+const VALID_DECISIONS = ['APPROVED', 'REJECTED'];
+
 const submitApplication = async (applicationData) => {
-    const { type, email, inGameName, discord, formData } = applicationData;
+  const { type, email, inGameName, discord, formData } = applicationData || {};
 
-    // Check if already has pending application of same type
-    const existing = await prisma.application.findFirst({
-        where: {
-            email,
-            type,
-            status: 'PENDING',
-        },
-    });
+  const normalizedType = String(type || '').trim().toUpperCase();
+  if (!VALID_TYPES.includes(normalizedType)) {
+    throw new ApiError(httpStatus.BAD_REQUEST, 'Loại đơn đăng ký không hợp lệ (STAFF, SUPPLIER, PARTNER)');
+  }
 
-    if (existing) {
-        throw new ApiError(
-            httpStatus.BAD_REQUEST,
-            'Bạn đã có đơn đăng ký đang chờ duyệt. Vui lòng đợi phản hồi.'
-        );
-    }
+  const normalizedEmail = sanitizeEmail(email);
+  if (!normalizedEmail) {
+    throw new ApiError(httpStatus.BAD_REQUEST, 'Email không hợp lệ');
+  }
 
-    const application = await prisma.application.create({
-        data: {
-            type,
-            email,
-            inGameName,
-            discord,
-            formData: formData || {},
-        },
-    });
+  const cleanInGameName = sanitizeInGameName(inGameName);
+  if (cleanInGameName.length < 2) {
+    throw new ApiError(httpStatus.BAD_REQUEST, 'Tên trong game phải có ít nhất 2 ký tự');
+  }
 
-    return application;
+  const safeFormData = formData && typeof formData === 'object' ? formData : {};
+  if (JSON.stringify(safeFormData).length > 16384) {
+    throw new ApiError(httpStatus.BAD_REQUEST, 'Dữ liệu đơn đăng ký quá lớn');
+  }
+
+  const existing = await prisma.application.findFirst({
+    where: {
+      email: normalizedEmail,
+      type: normalizedType,
+      status: 'PENDING',
+    },
+    select: { id: true },
+  });
+
+  if (existing) {
+    throw new ApiError(
+      httpStatus.BAD_REQUEST,
+      'Bạn đã có đơn đăng ký đang chờ duyệt. Vui lòng đợi phản hồi.'
+    );
+  }
+
+  return prisma.application.create({
+    data: {
+      type: normalizedType,
+      email: normalizedEmail,
+      inGameName: cleanInGameName,
+      discord: discord ? String(discord).trim().slice(0, 100) : null,
+      formData: safeFormData,
+    },
+  });
 };
 
-/**
- * Get all applications (for Admin)
- * @param {object} query - { page, limit, type, status }
- * @returns {Promise<{data: Application[], pagination: object}>}
- */
 const getApplications = async (query = {}) => {
-    const { page = 1, limit = 20, type, status } = query;
-    const skip = (parseInt(page) - 1) * parseInt(limit);
-    const take = parseInt(limit);
+  const { type, status } = query;
+  const { page, limit, skip, take } = parsePagination(query, { defaultLimit: 20, maxLimit: 100 });
 
-    const whereClause = {};
-    if (type) whereClause.type = type;
-    if (status) whereClause.status = status;
+  const whereClause = {};
+  if (type && VALID_TYPES.includes(String(type).toUpperCase())) {
+    whereClause.type = String(type).toUpperCase();
+  }
+  if (status && ['PENDING', 'APPROVED', 'REJECTED'].includes(String(status).toUpperCase())) {
+    whereClause.status = String(status).toUpperCase();
+  }
 
-    const total = await prisma.application.count({ where: whereClause });
-    const applications = await prisma.application.findMany({
-        where: whereClause,
-        orderBy: { createdAt: 'desc' },
-        skip,
-        take,
-    });
+  const [total, applications] = await Promise.all([
+    prisma.application.count({ where: whereClause }),
+    prisma.application.findMany({
+      where: whereClause,
+      orderBy: { createdAt: 'desc' },
+      skip,
+      take,
+    }),
+  ]);
 
-    return {
-        data: applications,
-        pagination: {
-            page: parseInt(page),
-            limit: parseInt(limit),
-            total,
-            totalPages: Math.ceil(total / take),
-        },
-    };
+  return {
+    data: applications,
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: Math.ceil(total / take),
+    },
+  };
 };
 
-/**
- * Get application by ID (for Admin)
- * @param {string} id
- * @returns {Promise<Application>}
- */
 const getApplicationById = async (id) => {
-    const application = await prisma.application.findUnique({
-        where: { id },
-    });
-
-    if (!application) {
-        throw new ApiError(httpStatus.NOT_FOUND, 'Không tìm thấy đơn đăng ký');
-    }
-
-    return application;
+  const application = await prisma.application.findUnique({ where: { id } });
+  if (!application) {
+    throw new ApiError(httpStatus.NOT_FOUND, 'Không tìm thấy đơn đăng ký');
+  }
+  return application;
 };
 
-/**
- * Update application status (Approve/Reject)
- * @param {string} id
- * @param {object} updateData - { status, rejectReason }
- * @param {string} adminUserId
- * @returns {Promise<Application>}
- */
 const updateApplicationStatus = async (id, updateData, adminUserId) => {
-    const { status, rejectReason } = updateData;
+  const { status, rejectReason } = updateData || {};
 
-    const application = await prisma.application.findUnique({
-        where: { id },
-    });
+  const normalizedStatus = String(status || '').trim().toUpperCase();
+  if (!VALID_DECISIONS.includes(normalizedStatus)) {
+    throw new ApiError(httpStatus.BAD_REQUEST, 'Trạng thái duyệt không hợp lệ (APPROVED hoặc REJECTED)');
+  }
 
-    if (!application) {
-        throw new ApiError(httpStatus.NOT_FOUND, 'Không tìm thấy đơn đăng ký');
-    }
+  const application = await prisma.application.findUnique({ where: { id } });
+  if (!application) {
+    throw new ApiError(httpStatus.NOT_FOUND, 'Không tìm thấy đơn đăng ký');
+  }
 
-    if (application.status !== 'PENDING') {
-        throw new ApiError(httpStatus.BAD_REQUEST, 'Đơn đăng ký đã được xử lý');
-    }
+  if (application.status !== 'PENDING') {
+    throw new ApiError(httpStatus.BAD_REQUEST, 'Đơn đăng ký đã được xử lý');
+  }
 
-    const updated = await prisma.application.update({
-        where: { id },
-        data: {
-            status,
-            rejectReason: status === 'REJECTED' ? rejectReason : null,
-            reviewedBy: adminUserId,
-            reviewedAt: new Date(),
-        },
-    });
+  // Atomic conditional update prevents concurrent double-processing
+  const claim = await prisma.application.updateMany({
+    where: { id, status: 'PENDING' },
+    data: {
+      status: normalizedStatus,
+      rejectReason: normalizedStatus === 'REJECTED' ? (rejectReason ? String(rejectReason).trim().slice(0, 500) : null) : null,
+      reviewedBy: adminUserId,
+      reviewedAt: new Date(),
+    },
+  });
 
-    return updated;
+  if (claim.count !== 1) {
+    throw new ApiError(httpStatus.CONFLICT, 'Đơn đăng ký vừa được xử lý bởi thao tác khác');
+  }
+
+  return prisma.application.findUnique({ where: { id } });
 };
 
 export const applicationService = {
-    submitApplication,
-    getApplications,
-    getApplicationById,
-    updateApplicationStatus,
+  submitApplication,
+  getApplications,
+  getApplicationById,
+  updateApplicationStatus,
 };

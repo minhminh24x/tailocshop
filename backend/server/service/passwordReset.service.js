@@ -1,98 +1,85 @@
 // File: backend/server/service/passwordReset.service.js
-import prisma from '../lib/prisma.js';
-import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
-import nodemailer from 'nodemailer';
-import ApiError from '../utils/ApiError.js';
+import bcrypt from 'bcryptjs';
 import httpStatus from 'http-status';
-// [FIX] Import validatePasswordStrength để đảm bảo nhất quán với change password
+import prisma from '../lib/prisma.js';
+import ApiError from '../utils/ApiError.js';
 import { validatePasswordStrength } from './user.service.js';
+import { getMailerTransporter, getFromAddress } from '../lib/mailer.js';
+import { escapeHtml, sanitizeEmail } from '../utils/sanitize.js';
+import { revokeUserSessionsBefore } from '../lib/cache.js';
 
-// Cấu hình email transporter (sử dụng Gmail hoặc SMTP server khác)
-const createTransporter = () => {
-    return nodemailer.createTransport({
-        service: 'gmail',
-        auth: {
-            user: process.env.EMAIL_USERNAME,
-            pass: process.env.EMAIL_PASSWORD, // App password for Gmail
-        },
-    });
-};
+const BCRYPT_ROUNDS = 12;
+
+const generateResetToken = () => crypto.randomBytes(32).toString('hex');
+
+const hashToken = (token) => crypto.createHash('sha256').update(String(token)).digest('hex');
 
 /**
- * Tạo một token reset password an toàn
- * @returns {string} Token 32 bytes hex
- */
-const generateResetToken = () => {
-    return crypto.randomBytes(32).toString('hex');
-};
-
-/**
- * Hash token trước khi lưu vào DB
- * @param {string} token 
- * @returns {string} Hashed token
- */
-const hashToken = (token) => {
-    return crypto.createHash('sha256').update(token).digest('hex');
-};
-
-/**
- * Gửi email yêu cầu đặt lại mật khẩu
- * @param {string} email 
+ * Request password reset email (non-enumerating response)
  */
 const requestPasswordReset = async (email) => {
-    // 1. Tìm user theo email
-    const user = await prisma.user.findUnique({
-        where: { email: email.toLowerCase() }
-    });
+  const normalizedEmail = sanitizeEmail(email);
+  if (!normalizedEmail) {
+    throw new ApiError(httpStatus.BAD_REQUEST, 'Email không hợp lệ');
+  }
 
-    // Không tiết lộ user có tồn tại hay không (bảo mật)
-    if (!user) {
-        // Vẫn trả về success để không tiết lộ email có tồn tại hay không
-        if (process.env.NODE_ENV !== 'production') console.log(`[Password Reset] Email không tồn tại: ${email}`);
-        return { message: 'Nếu email tồn tại, bạn sẽ nhận được email hướng dẫn.' };
-    }
+  const genericMessage = { message: 'Nếu email tồn tại, bạn sẽ nhận được email hướng dẫn.' };
 
-    // 2. Tạo token và hash
-    const resetToken = generateResetToken();
-    const hashedToken = hashToken(resetToken);
+  const user = await prisma.user.findUnique({
+    where: { email: normalizedEmail },
+    select: {
+      id: true,
+      inGameName: true,
+      isBanned: true,
+      banUntil: true,
+    },
+  });
 
-    // Token hết hạn sau 1 giờ
-    const resetTokenExpiry = new Date(Date.now() + 60 * 60 * 1000);
+  if (!user) {
+    return genericMessage;
+  }
 
-    // 3. Lưu token vào user (cần thêm fields trong schema)
-    await prisma.user.update({
-        where: { id: user.id },
-        data: {
-            passwordResetToken: hashedToken,
-            passwordResetExpiry: resetTokenExpiry,
-        }
-    });
+  const isActivelyBanned = user.isBanned && (!user.banUntil || new Date(user.banUntil) > new Date());
+  if (isActivelyBanned) {
+    return genericMessage;
+  }
 
-    // 4. Tạo link reset
-    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
-    const resetUrl = `${frontendUrl}/reset-password?token=${resetToken}&email=${encodeURIComponent(email)}`;
+  const resetToken = generateResetToken();
+  const hashedToken = hashToken(resetToken);
+  const resetTokenExpiry = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
 
-    // 5. Gửi email
-    try {
-        const transporter = createTransporter();
+  await prisma.user.update({
+    where: { id: user.id },
+    data: {
+      passwordResetToken: hashedToken,
+      passwordResetExpiry: resetTokenExpiry,
+    },
+  });
 
-        await transporter.sendMail({
-            from: `"Tài Lộc Shop" <${process.env.EMAIL_USER}>`,
-            to: email,
-            subject: 'Đặt lại mật khẩu - Tài Lộc Shop',
-            html: `
+  const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+  const resetUrl = `${frontendUrl}/reset-password?token=${resetToken}&email=${encodeURIComponent(normalizedEmail)}`;
+
+  try {
+    const transporter = getMailerTransporter();
+    const safeName = escapeHtml(user.inGameName);
+
+    await transporter.sendMail({
+      from: getFromAddress(),
+      to: normalizedEmail,
+      subject: 'Đặt lại mật khẩu - Tài Lộc Shop',
+      html: `
         <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #1a1a2e; color: #eee;">
           <h1 style="color: #e94057; text-align: center;">Tài Lộc Shop</h1>
           <h2 style="color: #fff; text-align: center;">Đặt lại mật khẩu</h2>
           <p style="color: #ccc; line-height: 1.6;">
-            Xin chào <strong>${user.inGameName}</strong>,
+            Xin chào <strong>${safeName}</strong>,
           </p>
           <p style="color: #ccc; line-height: 1.6;">
             Bạn đã yêu cầu đặt lại mật khẩu cho tài khoản của mình. Nhấn nút bên dưới để tiếp tục:
           </p>
           <div style="text-align: center; margin: 30px 0;">
-            <a href="${resetUrl}" 
+            <a href="${resetUrl}"
                style="background-color: #e94057; color: white; padding: 15px 30px; text-decoration: none; border-radius: 8px; font-weight: bold; display: inline-block;">
               Đặt lại mật khẩu
             </a>
@@ -103,106 +90,117 @@ const requestPasswordReset = async (email) => {
           </p>
           <hr style="border: none; border-top: 1px solid #333; margin: 20px 0;">
           <p style="color: #666; font-size: 11px; text-align: center;">
-            © 2024 Tài Lộc Shop. All rights reserved.
+            © ${new Date().getFullYear()} Tài Lộc Shop. All rights reserved.
           </p>
         </div>
       `,
-        });
+    });
+  } catch (error) {
+    console.error('[Password Reset] Email send error:', error.message);
+    await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        passwordResetToken: null,
+        passwordResetExpiry: null,
+      },
+    }).catch(() => {});
+    throw new ApiError(httpStatus.INTERNAL_SERVER_ERROR, 'Không thể gửi email. Vui lòng thử lại sau.');
+  }
 
-        if (process.env.NODE_ENV !== 'production') console.log(`[Password Reset] Email đã gửi đến: ${email}`);
-    } catch (error) {
-        console.error('[Password Reset] Lỗi gửi email:', error);
-        // Reset token nếu gửi email thất bại
-        await prisma.user.update({
-            where: { id: user.id },
-            data: {
-                passwordResetToken: null,
-                passwordResetExpiry: null,
-            }
-        });
-        throw new ApiError(httpStatus.INTERNAL_SERVER_ERROR, 'Không thể gửi email. Vui lòng thử lại sau.');
-    }
-
-    return { message: 'Nếu email tồn tại, bạn sẽ nhận được email hướng dẫn.' };
+  return genericMessage;
 };
 
 /**
- * Đặt lại mật khẩu với token
- * @param {string} token - Reset token từ email
- * @param {string} email - Email người dùng
- * @param {string} newPassword - Mật khẩu mới
+ * Reset password with hashed token verification + session invalidation
  */
 const resetPassword = async (token, email, newPassword) => {
-    // 1. Hash token để so sánh với DB
-    const hashedToken = hashToken(token);
+  const normalizedEmail = sanitizeEmail(email);
+  if (!normalizedEmail || !token) {
+    throw new ApiError(httpStatus.BAD_REQUEST, 'Thông tin đặt lại mật khẩu không hợp lệ');
+  }
 
-    // 2. Tìm user với token hợp lệ và chưa hết hạn
-    const user = await prisma.user.findFirst({
-        where: {
-            email: email.toLowerCase(),
-            passwordResetToken: hashedToken,
-            passwordResetExpiry: { gt: new Date() }
-        }
-    });
+  const hashedToken = hashToken(token);
 
-    if (!user) {
-        throw new ApiError(httpStatus.BAD_REQUEST, 'Token không hợp lệ hoặc đã hết hạn. Vui lòng yêu cầu đặt lại mật khẩu mới.');
-    }
+  const user = await prisma.user.findFirst({
+    where: {
+      email: normalizedEmail,
+      passwordResetToken: hashedToken,
+      passwordResetExpiry: { gt: new Date() },
+    },
+  });
 
-    // [FIX] 3. Validate mật khẩu mới - sử dụng cùng logic mạnh như change password
-    const passwordErrors = validatePasswordStrength(newPassword);
-    if (passwordErrors.length > 0) {
-        throw new ApiError(httpStatus.BAD_REQUEST, `Mật khẩu yếu: ${passwordErrors.join(', ')}`);
-    }
+  if (!user) {
+    throw new ApiError(
+      httpStatus.BAD_REQUEST,
+      'Token không hợp lệ hoặc đã hết hạn. Vui lòng yêu cầu đặt lại mật khẩu mới.'
+    );
+  }
 
-    // 4. Hash mật khẩu mới
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(newPassword, salt);
+  const isActivelyBanned = user.isBanned && (!user.banUntil || new Date(user.banUntil) > new Date());
+  if (isActivelyBanned) {
+    throw new ApiError(httpStatus.FORBIDDEN, 'Tài khoản đang bị khóa, không thể đặt lại mật khẩu.');
+  }
 
-    // 5. Cập nhật mật khẩu và xóa token
-    await prisma.user.update({
-        where: { id: user.id },
-        data: {
-            passwordHash: hashedPassword,
-            passwordResetToken: null,
-            passwordResetExpiry: null,
-            mustChangePassword: false, // Reset flag này nếu có
-        }
-    });
+  const passwordErrors = validatePasswordStrength(newPassword);
+  if (passwordErrors.length > 0) {
+    throw new ApiError(httpStatus.BAD_REQUEST, `Mật khẩu yếu: ${passwordErrors.join(', ')}`);
+  }
 
-    if (process.env.NODE_ENV !== 'production') console.log(`[Password Reset] Đã đặt lại mật khẩu cho: ${email}`);
-    return { message: 'Đặt lại mật khẩu thành công! Vui lòng đăng nhập với mật khẩu mới.' };
+  const hashedPassword = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
+
+  await prisma.user.update({
+    where: { id: user.id },
+    data: {
+      passwordHash: hashedPassword,
+      passwordResetToken: null,
+      passwordResetExpiry: null,
+      mustChangePassword: false,
+    },
+  });
+
+  // Invalidate all previously issued JWTs for this user
+  revokeUserSessionsBefore(user.id);
+
+  return { message: 'Đặt lại mật khẩu thành công! Vui lòng đăng nhập với mật khẩu mới.' };
 };
 
 /**
- * Kiểm tra token có hợp lệ không (dùng frontend để validate trước khi hiển thị form)
- * @param {string} token 
- * @param {string} email 
+ * Verify reset token before rendering reset form
  */
 const verifyResetToken = async (token, email) => {
-    const hashedToken = hashToken(token);
+  const normalizedEmail = sanitizeEmail(email);
+  if (!normalizedEmail || !token) {
+    throw new ApiError(httpStatus.BAD_REQUEST, 'Token không hợp lệ hoặc đã hết hạn.');
+  }
 
-    const user = await prisma.user.findFirst({
-        where: {
-            email: email.toLowerCase(),
-            passwordResetToken: hashedToken,
-            passwordResetExpiry: { gt: new Date() }
-        },
-        select: { id: true, inGameName: true }
-    });
+  const hashedToken = hashToken(token);
 
-    if (!user) {
-        throw new ApiError(httpStatus.BAD_REQUEST, 'Token không hợp lệ hoặc đã hết hạn.');
-    }
+  const user = await prisma.user.findFirst({
+    where: {
+      email: normalizedEmail,
+      passwordResetToken: hashedToken,
+      passwordResetExpiry: { gt: new Date() },
+    },
+    select: { id: true, inGameName: true, isBanned: true, banUntil: true },
+  });
 
-    return {
-        valid: true,
-        inGameName: user.inGameName
-    };
+  if (!user) {
+    throw new ApiError(httpStatus.BAD_REQUEST, 'Token không hợp lệ hoặc đã hết hạn.');
+  }
+
+  const isActivelyBanned = user.isBanned && (!user.banUntil || new Date(user.banUntil) > new Date());
+  if (isActivelyBanned) {
+    throw new ApiError(httpStatus.FORBIDDEN, 'Tài khoản đang bị khóa.');
+  }
+
+  return {
+    valid: true,
+    inGameName: user.inGameName,
+  };
 };
 
 export const passwordResetService = {
-    requestPasswordReset,
-    resetPassword,
-    verifyResetToken,
+  requestPasswordReset,
+  resetPassword,
+  verifyResetToken,
 };

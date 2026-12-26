@@ -12,7 +12,7 @@ export default function AdminLoginPage() {
     const [showPassword, setShowPassword] = useState(false);
     const [isLoading, setIsLoading] = useState(false);
 
-    const { login, user } = useAuthStore(); // [FIX] Lấy user từ store
+    const { login } = useAuthStore();
     const navigate = useNavigate();
 
     const handleSubmit = async (e) => {
@@ -25,31 +25,33 @@ export default function AdminLoginPage() {
 
         setIsLoading(true);
         try {
-            // login() trả về path (string), không phải user object
-            const redirectPath = await login({ email, password });
-
-            // [FIX] Lấy user từ store sau khi login
+            const redirectPath = await login({ email, password }, { silentToast: true });
             const currentUser = useAuthStore.getState().user;
 
-            if (currentUser) {
-                const userRole = currentUser.role;
-
-                // [SỬA] Chỉ cho phép ADMIN đăng nhập tại đây
-                if (userRole !== 'ADMIN') {
-                    // Logout và hướng dẫn đến đúng trang
-                    useAuthStore.getState().logout();
-
-                    if (userRole === 'CUSTOMER') {
-                        toast.error('Khách hàng vui lòng đăng nhập tại /login');
-                    } else {
-                        toast.error('Staff/Supplier vui lòng đăng nhập tại /staff/login');
-                    }
-                    return;
-                }
-
-                toast.success(`Đăng nhập thành công! Xin chào ${currentUser.inGameName}`);
-                navigate('/admin/dashboard');
+            if (!currentUser) {
+                toast.error(useAuthStore.getState().error || 'Đăng nhập thất bại');
+                return;
             }
+
+            const userRole = currentUser.role;
+            if (userRole !== 'ADMIN' && userRole !== 'MANAGER') {
+                await useAuthStore.getState().logout({ silentToast: true });
+                if (userRole === 'CUSTOMER') {
+                    toast.error('Khách hàng vui lòng đăng nhập tại /login');
+                } else {
+                    toast.error('Staff/Supplier vui lòng đăng nhập tại /staff/login');
+                }
+                return;
+            }
+
+            if (redirectPath === '/change-password') {
+                toast.success('Đăng nhập thành công! Bạn cần đổi mật khẩu lần đầu.');
+                navigate('/change-password');
+                return;
+            }
+
+            toast.success(`Đăng nhập thành công! Xin chào ${currentUser.inGameName}`);
+            navigate('/admin/dashboard');
         } catch (error) {
             toast.error(error.message || 'Đăng nhập thất bại');
         } finally {
@@ -161,7 +163,7 @@ export default function AdminLoginPage() {
 
                 {/* Footer */}
                 <p className="text-center text-gray-500 text-xs mt-6">
-                    © 2024 Tài Lộc Shop. All rights reserved.
+                    © {new Date().getFullYear()} Tài Lộc Shop. All rights reserved.
                 </p>
             </div>
         </div>

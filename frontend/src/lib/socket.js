@@ -1,91 +1,83 @@
 // File: frontend/src/lib/socket.js
-// Socket.io client for real-time notifications
+// Authenticated Socket.io client for real-time notifications
 import { io } from 'socket.io-client';
 
 let socket = null;
 
 /**
- * Initialize socket connection
- * @param {string} userId - Current user ID
- * @param {string} role - User role (ADMIN, STAFF, CUSTOMER, etc.)
+ * Safely derive WebSocket origin from REACT_APP_API_URL
+ * (handles hostnames containing "api." such as https://api.minhminh24x.me/api)
  */
-export const initSocket = (userId, role) => {
-    if (socket?.connected) {
-        console.log('[Socket.io] Already connected');
-        return socket;
-    }
-
-    const SOCKET_URL = process.env.REACT_APP_API_URL?.replace('/api', '') || 'http://localhost:8080';
-
-    socket = io(SOCKET_URL, {
-        withCredentials: true,
-        reconnection: true,
-        reconnectionAttempts: 5,
-        reconnectionDelay: 1000,
-    });
-
-    socket.on('connect', () => {
-        console.log('[Socket.io] Connected:', socket.id);
-
-        // Join user-specific room
-        if (userId) {
-            socket.emit('join', { userId, role });
-        }
-    });
-
-    socket.on('disconnect', (reason) => {
-        console.log('[Socket.io] Disconnected:', reason);
-    });
-
-    socket.on('connect_error', (error) => {
-        console.error('[Socket.io] Connection error:', error.message);
-    });
-
-    return socket;
+const resolveSocketUrl = () => {
+  const apiUrl = process.env.REACT_APP_API_URL || 'http://localhost:8080/api';
+  try {
+    return new URL(apiUrl).origin;
+  } catch {
+    return apiUrl.replace(/\/api\/?$/, '');
+  }
 };
 
 /**
- * Get socket instance
+ * Initialize authenticated socket connection (uses HttpOnly access_token cookie; server assigns rooms)
  */
+export const initSocket = () => {
+  if (socket) {
+    if (!socket.connected) {
+      socket.connect();
+    }
+    return socket;
+  }
+
+  const socketUrl = resolveSocketUrl();
+
+  socket = io(socketUrl, {
+    withCredentials: true,
+    reconnection: true,
+    reconnectionAttempts: 5,
+    reconnectionDelay: 1500,
+    transports: ['websocket', 'polling'],
+  });
+
+  socket.on('connect_error', (error) => {
+    if (process.env.NODE_ENV === 'development') {
+      console.warn('[Socket.io] Connection error:', error.message);
+    }
+  });
+
+  return socket;
+};
+
 export const getSocket = () => socket;
 
-/**
- * Disconnect socket
- */
 export const disconnectSocket = () => {
-    if (socket) {
-        socket.emit('leave', {});
-        socket.disconnect();
-        socket = null;
-        console.log('[Socket.io] Manually disconnected');
-    }
+  if (socket) {
+    socket.removeAllListeners();
+    socket.disconnect();
+    socket = null;
+  }
 };
 
-/**
- * Subscribe to an event
- * @param {string} event - Event name
- * @param {Function} callback - Callback function
- */
 export const subscribeToEvent = (event, callback) => {
-    if (!socket) {
-        console.warn('[Socket.io] Not connected');
-        return;
-    }
-    socket.on(event, callback);
+  if (!socket) return;
+  socket.off(event, callback);
+  socket.on(event, callback);
 };
 
-/**
- * Unsubscribe from an event
- * @param {string} event - Event name
- * @param {Function} callback - Callback function (optional)
- */
 export const unsubscribeFromEvent = (event, callback) => {
-    if (!socket) return;
-    if (callback) {
-        socket.off(event, callback);
-    } else {
-        socket.off(event);
-    }
+  if (!socket) return;
+  if (callback) {
+    socket.off(event, callback);
+  } else {
+    socket.off(event);
+  }
 };
 
-export default { initSocket, getSocket, disconnectSocket, subscribeToEvent, unsubscribeFromEvent };
+const socketClient = {
+  initSocket,
+  getSocket,
+  disconnectSocket,
+  subscribeToEvent,
+  unsubscribeFromEvent,
+};
+
+export default socketClient;

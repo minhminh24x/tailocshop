@@ -3,7 +3,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getAllOrdersAdmin } from '../../../services/adminOrderService.js';
 import { formatNumber } from '../../../utils/formatNumber.js';
-import { FaCoins, FaDollarSign, FaSearch } from 'react-icons/fa';
+import { FaCoins, FaDollarSign } from 'react-icons/fa';
 import Pagination from '../../../components/common/Pagination.js';
 
 export default function AdminManageOrders() {

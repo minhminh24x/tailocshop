@@ -30,7 +30,10 @@ export default function ItemsPage() {
   } = useCategories(); // Cache 10 phút
 
   const loading = itemsLoading || catsLoading;
-  const items = itemsData?.data || itemsData || [];
+  const items = useMemo(() => {
+    const raw = itemsData?.data || itemsData;
+    return Array.isArray(raw) ? raw : [];
+  }, [itemsData]);
 
   // Reset về trang 1 khi filter thay đổi
   const handleFilterChange = (setter) => (value) => {

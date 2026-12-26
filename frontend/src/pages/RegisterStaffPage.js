@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
-import { Users, ArrowLeft, Shield, CheckCircle, Clock, Award, DollarSign, Briefcase, AlertTriangle, FileCheck } from 'lucide-react';
+import { Users, ArrowLeft, CheckCircle, Clock, Award, DollarSign, Briefcase, AlertTriangle, FileCheck } from 'lucide-react';
 import apiClient from '../services/apiClient';
 
 export default function RegisterStaffPage() {
@@ -21,7 +21,6 @@ export default function RegisterStaffPage() {
     });
     const [acceptedTerms, setAcceptedTerms] = useState(false);
     const [isSubmitted, setIsSubmitted] = useState(false);
-    const navigate = useNavigate();
 
     const handleChange = (e) => {
         setFormData({ ...formData, [e.target.name]: e.target.value });
@@ -65,7 +64,7 @@ export default function RegisterStaffPage() {
                     availableHours: formData.availableHours,
                     canWorkPeakHours: formData.canWorkPeakHours,
                     whyJoin: formData.whyJoin,
-                    experience: formData.experience,
+                    experience: formData.previousExperience,
                 },
             });
 

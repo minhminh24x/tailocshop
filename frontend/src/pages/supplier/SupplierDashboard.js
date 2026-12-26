@@ -1,7 +1,7 @@
 // File: frontend/src/pages/supplier/SupplierDashboard.js
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { FaBoxOpen, FaPlusCircle, FaCheckCircle, FaCoins, FaClock, FaTimesCircle, FaHistory } from 'react-icons/fa';
+import { FaPlusCircle, FaCheckCircle, FaCoins, FaClock, FaTimesCircle, FaHistory } from 'react-icons/fa';
 import { RefreshCw, TrendingUp, Package, FileText } from 'lucide-react';
 import apiClient from '../../services/apiClient';
 import { formatNumber } from '../../utils/formatNumber';

@@ -1,16 +1,15 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { useAuthStore } from '../store/authStore';
+import { Link } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
-import { Package, ArrowLeft, Shield, CheckCircle, DollarSign, BarChart3, Clock } from 'lucide-react';
+import { Package, ArrowLeft, Shield, CheckCircle, DollarSign, BarChart3 } from 'lucide-react';
+import apiClient from '../services/apiClient';
 
 export default function RegisterSupplierPage() {
-    const register = useAuthStore((state) => state.register);
-    const isLoading = useAuthStore((state) => state.isLoading);
+    const [isLoading, setIsLoading] = useState(false);
 
     const [formData, setFormData] = useState({
         email: '',
-        password: '',
+        discordUsername: '',
         inGameName: '',
         companyName: '',
         description: '',
@@ -18,7 +17,6 @@ export default function RegisterSupplierPage() {
     });
     const [acceptedTerms, setAcceptedTerms] = useState(false);
     const [isSubmitted, setIsSubmitted] = useState(false);
-    const navigate = useNavigate();
 
     const handleChange = (e) => {
         setFormData({ ...formData, [e.target.name]: e.target.value });
@@ -27,8 +25,8 @@ export default function RegisterSupplierPage() {
     const handleSubmit = async (e) => {
         e.preventDefault();
 
-        if (!formData.email || !formData.password || !formData.inGameName || !formData.description) {
-            toast.error('Vui lòng điền đầy đủ thông tin');
+        if (!formData.email || !formData.inGameName || !formData.description) {
+            toast.error('Vui lòng điền đầy đủ thông tin bắt buộc (*)');
             return;
         }
 
@@ -38,11 +36,24 @@ export default function RegisterSupplierPage() {
         }
 
         try {
-            await register(formData.email, formData.password, formData.inGameName);
+            setIsLoading(true);
+            await apiClient.post('/applications', {
+                type: 'SUPPLIER',
+                email: formData.email,
+                inGameName: formData.inGameName,
+                discord: formData.discordUsername || null,
+                formData: {
+                    companyName: formData.companyName,
+                    description: formData.description,
+                    portfolio: formData.portfolio,
+                },
+            });
             setIsSubmitted(true);
-            toast.success('Đăng ký thành công! Đơn của bạn sẽ được Admin xem xét.');
+            toast.success('Đã gửi đơn đăng ký Nhà Cung Cấp! Admin sẽ xem xét sớm nhất.');
         } catch (error) {
-            toast.error(error.message || 'Đăng ký thất bại');
+            toast.error(error.response?.data?.message || 'Gửi đơn thất bại');
+        } finally {
+            setIsLoading(false);
         }
     };
 
@@ -175,15 +186,14 @@ export default function RegisterSupplierPage() {
                         </div>
 
                         <div>
-                            <label className="block text-sm font-medium text-gray-300 mb-2">Mật khẩu *</label>
+                            <label className="block text-sm font-medium text-gray-300 mb-2">Discord Username</label>
                             <input
-                                type="password"
-                                name="password"
-                                value={formData.password}
+                                type="text"
+                                name="discordUsername"
+                                value={formData.discordUsername}
                                 onChange={handleChange}
                                 className="w-full px-4 py-3 bg-slate-900 border border-gray-700 rounded-xl text-white focus:outline-none focus:border-green-500"
-                                placeholder="Ít nhất 6 ký tự"
-                                required
+                                placeholder="VD: username#1234"
                             />
                         </div>
 

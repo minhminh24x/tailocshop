@@ -1,51 +1,63 @@
 // File: frontend/src/pages/supplier/SupplierSidebar.js
 import React from 'react';
-import { NavLink } from 'react-router-dom';
+import { NavLink, useNavigate } from 'react-router-dom';
+import { LayoutDashboard, PlusCircle, ClipboardList, LogOut } from 'lucide-react';
 import useAuthStore from '../../store/authStore';
 
 const SupplierSidebar = () => {
   const logout = useAuthStore((state) => state.logout);
+  const navigate = useNavigate();
 
   const menuItems = [
-    { name: 'Bảng điều khiển', path: '/supplier', icon: <i className="fas fa-tachometer-alt w-6"></i> },
-    { name: 'Tạo phiếu nhập', path: '/supplier/create-submission', icon: <i className="fas fa-plus w-6"></i> },
-    { name: 'Phiếu của tôi', path: '/supplier/my-submissions', icon: <i className="fas fa-list w-6"></i> },
+    { name: 'Bảng điều khiển', path: '/supplier', icon: LayoutDashboard },
+    { name: 'Tạo phiếu nhập', path: '/supplier/create-submission', icon: PlusCircle },
+    { name: 'Phiếu của tôi', path: '/supplier/my-submissions', icon: ClipboardList },
   ];
 
+  const handleLogout = async () => {
+    await logout();
+    navigate('/staff/login');
+  };
+
   return (
-    <div className="w-64 bg-gray-800 text-white flex flex-col">
-      <div className="p-4 text-2xl font-bold border-b border-gray-700">
+    <aside className="w-64 bg-slate-900 text-white flex flex-col border-r border-white/10">
+      <div className="p-5 text-xl font-bold border-b border-white/10 text-yellow-400">
         Supplier Panel
       </div>
       <nav className="flex-1 p-4 space-y-2">
-        {menuItems.map((item) => (
-          <NavLink
-            key={item.name}
-            to={item.path}
-            end={item.path === '/supplier'} // Dành cho Bảng điều khiển
-            className={({ isActive }) =>
-              `flex items-center p-3 rounded-lg hover:bg-gray-700 ${
-                isActive ? 'bg-blue-600' : ''
-              }`
-            }
-          >
-            {item.icon}
-            <span className="ml-3">{item.name}</span>
-          </NavLink>
-        ))}
+        {menuItems.map((item) => {
+          const Icon = item.icon;
+          return (
+            <NavLink
+              key={item.name}
+              to={item.path}
+              end={item.path === '/supplier'}
+              className={({ isActive }) =>
+                `flex items-center gap-3 p-3 rounded-xl transition-colors ${
+                  isActive
+                    ? 'bg-pink-600 text-white font-semibold'
+                    : 'text-gray-300 hover:bg-white/5 hover:text-white'
+                }`
+              }
+            >
+              <Icon className="w-5 h-5" />
+              <span>{item.name}</span>
+            </NavLink>
+          );
+        })}
       </nav>
-      <div className="p-4 border-t border-gray-700">
+      <div className="p-4 border-t border-white/10">
         <button
-          onClick={logout}
-          className="w-full flex items-center p-3 rounded-lg hover:bg-red-700"
+          type="button"
+          onClick={handleLogout}
+          className="w-full flex items-center gap-3 p-3 rounded-xl text-red-400 hover:bg-red-500/10 transition-colors"
         >
-          <i className="fas fa-sign-out-alt w-6"></i>
-          <span className="ml-3">Đăng xuất</span>
+          <LogOut className="w-5 h-5" />
+          <span>Đăng xuất</span>
         </button>
       </div>
-    </div>
+    </aside>
   );
 };
 
 export default SupplierSidebar;
-

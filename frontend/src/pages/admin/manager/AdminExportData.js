@@ -21,7 +21,10 @@ export default function AdminExportData() {
         setIsExporting(prev => ({ ...prev, [type]: true }));
 
         try {
-            const params = new URLSearchParams(filters).toString();
+            const cleanFilters = Object.fromEntries(
+                Object.entries(filters).filter(([, v]) => v !== '' && v !== null && v !== undefined && v !== false)
+            );
+            const params = new URLSearchParams(cleanFilters).toString();
             const response = await apiClient.get(
                 `/export/${type}${params ? `?${params}` : ''}`,
                 { responseType: 'blob' }
@@ -44,7 +47,19 @@ export default function AdminExportData() {
 
             toast.success(`Xuất ${type} thành công!`);
         } catch (error) {
-            toast.error(error.response?.data?.message || 'Không thể xuất dữ liệu');
+            let errMessage = 'Không thể xuất dữ liệu';
+            if (error.response?.data instanceof Blob) {
+                try {
+                    const text = await error.response.data.text();
+                    const parsed = JSON.parse(text);
+                    errMessage = parsed.message || errMessage;
+                } catch {
+                    // Fallback
+                }
+            } else if (error.response?.data?.message) {
+                errMessage = error.response.data.message;
+            }
+            toast.error(errMessage);
         } finally {
             setIsExporting(prev => ({ ...prev, [type]: false }));
         }
@@ -88,6 +103,7 @@ export default function AdminExportData() {
                             <option value="">Tất cả trạng thái</option>
                             <option value="PENDING">Đang chờ</option>
                             <option value="PREPARING">Đang chuẩn bị</option>
+                            <option value="READY_FOR_DELIVERY">Sẵn sàng giao</option>
                             <option value="COMPLETED">Hoàn thành</option>
                             <option value="CANCELLED">Đã hủy</option>
                         </select>

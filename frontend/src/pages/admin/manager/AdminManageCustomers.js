@@ -1,6 +1,6 @@
 // File: frontend/src/pages/admin/manager/AdminManageCustomers.js
 import React, { useState, useEffect } from 'react';
-import { toast } from 'react-toastify';
+import toast from 'react-hot-toast';
 import { Link } from 'react-router-dom';
 import { getUsers } from '../../../services/adminUserService';
 

@@ -7,15 +7,13 @@ export default function Footer() {
     <footer className="bg-gray-800 text-gray-400 py-8 mt-12 shadow-inner">
       <div className="container mx-auto px-4">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-8 border-b border-gray-700 pb-8 mb-8">
-          {/* Cột 1: Giới thiệu */}
           <div>
             <h3 className="text-xl font-bold text-pink-500 mb-4">Tài Lộc Shop</h3>
             <p className="text-gray-300">
-              Cửa hàng uy tín nhất KingMC - MegaEarth. Cung cấp các vật phẩm độc đáo và giá trị.
+              Cửa hàng uy tín hàng đầu KingMC - MegaEarth. Cung cấp vật phẩm Minecraft minh bạch, nhanh chóng.
             </p>
           </div>
 
-          {/* Cột 2: Liên kết nhanh */}
           <div>
             <h3 className="text-xl font-bold text-white mb-4">Liên kết nhanh</h3>
             <ul className="space-y-2">
@@ -26,16 +24,26 @@ export default function Footer() {
             </ul>
           </div>
 
-          {/* Cột 3: Thông tin liên hệ */}
           <div>
-            <h3 className="text-xl font-bold text-white mb-4">Liên hệ chúng tôi</h3>
-            <p>Email: <a href="mailto:loclm112.noreply@gmail.com" className="text-yellow-400 hover:underline">loclm112.noreply@gmail.com</a></p>
-            <p>Discord: <a href="https://www.youtube.com/watch?v=dQw4w9WgXcQ" className="text-yellow-400 hover:underline">Lọ Tự</a></p>
-            <p>Server: <a href="https://www.youtube.com/watch?v=dQw4w9WgXcQ" className="text-yellow-400 hover:underline">kingmc.vn</a></p>
+            <h3 className="text-xl font-bold text-white mb-4">Thông tin hỗ trợ</h3>
+            <p>
+              Email:{' '}
+              <a href="mailto:loclm112.noreply@gmail.com" className="text-yellow-400 hover:underline">
+                loclm112.noreply@gmail.com
+              </a>
+            </p>
+            <p className="mt-1">
+              Server Minecraft: <span className="text-yellow-400 font-semibold">kingmc.vn</span>
+            </p>
+            <p className="mt-1">
+              Hỗ trợ trực tiếp:{' '}
+              <Link to="/contact" className="text-yellow-400 hover:underline">
+                Gửi yêu cầu hỗ trợ
+              </Link>
+            </p>
           </div>
         </div>
 
-        {/* Bản quyền */}
         <div className="text-center text-sm">
           &copy; {new Date().getFullYear()} Tài Lộc Shop. Bảo lưu mọi quyền.
         </div>

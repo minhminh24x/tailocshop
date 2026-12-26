@@ -8,7 +8,7 @@ import logoImg from '../../logo.png';
 
 export default function Header() {
   const { user, logout } = useAuthStore();
-  const { items } = useCartStore();
+  const { totalItems } = useCartStore();
   const location = useLocation();
   const navigate = useNavigate();
   const [isScrolled, setIsScrolled] = useState(false);
@@ -53,8 +53,7 @@ export default function Header() {
       { name: 'Liên hệ', path: '/contact', icon: HelpCircle },
     ];
 
-    // Thêm link admin/staff nếu có quyền
-    if (user?.role === 'ADMIN') {
+    if (user?.role === 'ADMIN' || user?.role === 'MANAGER') {
       items.unshift({ name: 'Quản trị Admin', path: '/admin', icon: Shield });
     } else if (user?.role === 'STAFF') {
       items.unshift({ name: 'Trang Staff', path: '/staff', icon: Settings });
@@ -122,11 +121,11 @@ export default function Header() {
           )}
 
           {/* Cart Icon */}
-          <Link to="/cart" className="relative group p-2">
+          <Link to="/cart" className="relative group p-2" aria-label="Giỏ hàng">
             <ShoppingCart className="w-6 h-6 text-gray-300 group-hover:text-yellow-400 transition-colors" />
-            {items.length > 0 && (
+            {totalItems > 0 && (
               <span className="absolute -top-1 -right-1 bg-gradient-to-r from-red-500 to-pink-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full shadow-lg border border-slate-900">
-                {items.length}
+                {totalItems}
               </span>
             )}
           </Link>
@@ -140,7 +139,15 @@ export default function Header() {
               >
                 <div className="text-right hidden lg:block">
                   <p className="text-[10px] text-gray-400 uppercase tracking-wider">
-                    {user.role === 'ADMIN' ? 'Admin' : user.role === 'STAFF' ? 'Staff' : 'Player'}
+                    {user.role === 'ADMIN'
+                      ? 'Admin'
+                      : user.role === 'MANAGER'
+                        ? 'Manager'
+                        : user.role === 'STAFF'
+                          ? 'Staff'
+                          : user.role === 'SUPPLIER'
+                            ? 'Supplier'
+                            : 'Player'}
                   </p>
                   <p className="text-sm font-bold text-yellow-400 truncate max-w-[120px] drop-shadow-md">{user.inGameName}</p>
                 </div>
@@ -204,13 +211,29 @@ export default function Header() {
           )}
         </div>
 
-        {/* MOBILE TOGGLE */}
-        <button
-          className="md:hidden p-2 text-white"
-          onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-        >
-          {isMobileMenuOpen ? <X /> : <Menu />}
-        </button>
+        {/* MOBILE ACTIONS + TOGGLE */}
+        <div className="md:hidden flex items-center gap-2">
+          {user && (
+            <Link to="/wishlist" className="p-2 text-gray-300 hover:text-pink-400" aria-label="Yêu thích">
+              <Heart className="w-5 h-5" />
+            </Link>
+          )}
+          <Link to="/cart" className="relative p-2 text-gray-300 hover:text-yellow-400" aria-label="Giỏ hàng">
+            <ShoppingCart className="w-5 h-5" />
+            {totalItems > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 bg-pink-600 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full">
+                {totalItems}
+              </span>
+            )}
+          </Link>
+          <button
+            className="p-2 text-white"
+            aria-label={isMobileMenuOpen ? 'Đóng menu' : 'Mở menu'}
+            onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+          >
+            {isMobileMenuOpen ? <X /> : <Menu />}
+          </button>
+        </div>
       </div>
 
       {/* MOBILE MENU */}
@@ -250,7 +273,7 @@ export default function Header() {
                     </Link>
                   ))}
                   <button
-                    onClick={() => { setIsMobileMenuOpen(false); logout(); }}
+                    onClick={() => { setIsMobileMenuOpen(false); handleLogout(); }}
                     className="flex items-center gap-3 w-full px-4 py-3 rounded-xl bg-red-900/30 text-red-400 hover:bg-red-900/50"
                   >
                     <LogOut className="w-4 h-4" />

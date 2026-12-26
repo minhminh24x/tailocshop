@@ -1,20 +1,12 @@
 // File: frontend/src/pages/staff/StaffOrderDetailPage.js
 import React, { useState, useEffect, useCallback } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useParams, useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import apiClient from '../../services/apiClient';
 import { formatNumber } from '../../utils/formatNumber';
 import { FaCoins, FaDollarSign, FaCheck, FaTimes, FaClock, FaCreditCard, FaArrowLeft } from 'react-icons/fa';
 import OrderStatusStepper from '../../components/order/OrderStatusStepper';
-
-// Helper function - same as admin
-const ORDER_STATUS_LABELS = {
-    PENDING: 'Chờ xử lý',
-    PREPARING: 'Đang chuẩn bị',
-    READY_FOR_DELIVERY: 'Sẵn sàng giao',
-    COMPLETED: 'Hoàn thành',
-    CANCELLED: 'Đã hủy',
-};
+import CancelOrderModal from '../../components/staff/CancelOrderModal';
 
 const getNextStatus = (current) => {
     const flow = ['PENDING', 'PREPARING', 'READY_FOR_DELIVERY', 'COMPLETED'];
@@ -31,6 +23,7 @@ export default function StaffOrderDetailPage() {
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState(null);
     const [isUpdating, setIsUpdating] = useState(false);
+    const [showCancelModal, setShowCancelModal] = useState(false);
 
     const fetchOrderDetails = useCallback(async () => {
         try {
@@ -81,19 +74,18 @@ export default function StaffOrderDetailPage() {
         }
     };
 
-    // Hủy đơn hàng
-    const handleCancelOrder = async () => {
-        const reason = window.prompt('Nhập lý do hủy đơn hàng:');
-        if (!reason) return;
-
+    // Hủy đơn hàng qua CancelOrderModal
+    const handleCancelOrder = async (reason) => {
         setIsUpdating(true);
         try {
             await apiClient.patch(`/orders/admin/${orderId}`, { status: 'CANCELLED', cancelReason: reason });
             toast.success('Đã hủy đơn hàng!');
+            setShowCancelModal(false);
             fetchOrderDetails();
         } catch (err) {
             const errorMsg = err.response?.data?.message || 'Hủy đơn thất bại';
             toast.error(errorMsg);
+            throw err;
         } finally {
             setIsUpdating(false);
         }
@@ -297,7 +289,7 @@ export default function StaffOrderDetailPage() {
 
                                 {/* Nút hủy */}
                                 <button
-                                    onClick={handleCancelOrder}
+                                    onClick={() => setShowCancelModal(true)}
                                     disabled={isUpdating}
                                     className="w-full bg-red-600/80 hover:bg-red-600 text-white font-bold py-3 px-6 rounded-lg transition duration-300 disabled:opacity-50 flex items-center justify-center gap-2"
                                 >
@@ -319,6 +311,14 @@ export default function StaffOrderDetailPage() {
                     </div>
                 </div>
             </div>
+
+            <CancelOrderModal
+                isOpen={showCancelModal}
+                onClose={() => setShowCancelModal(false)}
+                order={order}
+                onCancel={handleCancelOrder}
+                isLoading={isUpdating}
+            />
         </div>
     );
 }

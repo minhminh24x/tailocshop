@@ -25,7 +25,7 @@ export default function CreateUserModal({ isOpen, onClose, onSuccess, defaultRol
       setEmail('');
       setRole(defaultRole);
     } catch (error) {
-      toast.error(error.response?.data?.message || 'Tạo tài khoản thất bại');
+      toast.error(error?.response?.data?.message || error?.message || 'Tạo tài khoản thất bại');
     } finally {
       setLoading(false);
     }
@@ -94,6 +94,7 @@ export default function CreateUserModal({ isOpen, onClose, onSuccess, defaultRol
             >
               <option value="STAFF">STAFF (Nhân viên)</option>
               <option value="SUPPLIER">SUPPLIER (Nhà cung cấp)</option>
+              <option value="MANAGER">MANAGER (Quản lý)</option>
             </select>
           </div>
 

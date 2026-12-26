@@ -14,8 +14,8 @@ export default function HeroSection() {
       try {
         const { data } = await apiClient.get('/stats/public');
         setStats({
-          totalCustomers: data.totalCustomers || 0,
-          totalOrders: data.totalOrders || 0,
+          totalCustomers: data.customers ?? data.totalCustomers ?? 0,
+          totalOrders: data.orders ?? data.totalOrders ?? 0,
         });
       } catch {
         // Use fallback silently

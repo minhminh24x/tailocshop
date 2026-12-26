@@ -47,17 +47,20 @@ export default function WishlistPage() {
             toast.error('Sản phẩm đã hết hàng');
             return;
         }
+        const defaultUnit = item.baseUnit || item.allowedUnits?.[0] || 'PIECE';
         addItem({
             id: item.id,
             name: item.name,
             slug: item.slug,
-            unit: item.unit,
+            baseUnit: defaultUnit,
+            allowedUnits: item.allowedUnits || [defaultUnit],
             thumbnailImageUrl: item.thumbnailImageUrl,
-            priceCoin: parseFloat(item.priceCoin) || 0,
-            priceUsd: parseFloat(item.priceUsd) || 0,
+            basePriceCoin: parseFloat(item.basePriceCoin ?? item.priceCoin) || 0,
+            basePriceUsd: parseFloat(item.basePriceUsd ?? item.priceUsd) || 0,
+            priceCoin: parseFloat(item.basePriceCoin ?? item.priceCoin) || 0,
+            priceUsd: parseFloat(item.basePriceUsd ?? item.priceUsd) || 0,
             stockQuantity: item.stockQuantity,
-        }, 1);
-        toast.success('Đã thêm vào giỏ hàng');
+        }, 1, defaultUnit);
     };
 
     if (isLoading) {
@@ -96,13 +99,17 @@ export default function WishlistPage() {
                     </div>
                 ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                        {wishlist.map(({ item, createdAt }) => (
+                        {wishlist.map(({ item }) => {
+                            const defaultUnit = item.baseUnit || item.allowedUnits?.[0] || 'PIECE';
+                            const displayCoin = parseFloat(item.basePriceCoin ?? item.priceCoin) || 0;
+                            const displayUsd = parseFloat(item.basePriceUsd ?? item.priceUsd) || 0;
+                            return (
                             <div
                                 key={item.id}
                                 className="bg-gray-900 rounded-xl overflow-hidden border border-gray-800 hover:border-pink-500/50 transition-all group"
                             >
                                 {/* Image */}
-                                <Link to={`/items/${item.slug}/${item.unit}`}>
+                                <Link to={`/items/${item.slug}/${defaultUnit}`}>
                                     <div className="relative h-48 overflow-hidden">
                                         <img
                                             src={item.thumbnailImageUrl || 'https://placehold.co/400x300/1a1a2e/ffffff?text=Item'}
@@ -124,26 +131,26 @@ export default function WishlistPage() {
 
                                 {/* Content */}
                                 <div className="p-4">
-                                    <Link to={`/items/${item.slug}/${item.unit}`}>
+                                    <Link to={`/items/${item.slug}/${defaultUnit}`}>
                                         <h3 className="font-semibold text-lg text-white hover:text-pink-400 transition line-clamp-2">
                                             {item.name}
                                         </h3>
                                     </Link>
 
                                     <p className="text-sm text-gray-500 mt-1">
-                                        Đơn vị: {item.unit}
+                                        Đơn vị: {(item.allowedUnits || [defaultUnit]).join(', ')}
                                     </p>
 
                                     {/* Price */}
                                     <div className="flex flex-wrap gap-2 mt-3">
-                                        {item.priceCoin && (
+                                        {displayCoin > 0 && (
                                             <span className="bg-yellow-600/20 text-yellow-400 px-2 py-1 rounded text-sm font-medium">
-                                                {formatNumber(item.priceCoin)} Xu
+                                                {formatNumber(displayCoin)} Xu / {defaultUnit}
                                             </span>
                                         )}
-                                        {item.priceUsd && (
+                                        {displayUsd > 0 && (
                                             <span className="bg-green-600/20 text-green-400 px-2 py-1 rounded text-sm font-medium">
-                                                ${formatNumber(item.priceUsd)}
+                                                ${formatNumber(displayUsd)} / {defaultUnit}
                                             </span>
                                         )}
                                     </div>
@@ -151,7 +158,7 @@ export default function WishlistPage() {
                                     {/* Stock */}
                                     <p className="text-xs text-gray-500 mt-2 flex items-center gap-1">
                                         <Package className="w-3 h-3" />
-                                        Kho: {item.stockQuantity}
+                                        Kho: {formatNumber(item.stockQuantity)} PIECE
                                     </p>
 
                                     {/* Actions */}
@@ -168,13 +175,15 @@ export default function WishlistPage() {
                                             onClick={() => handleRemove(item.id)}
                                             className="p-2 bg-gray-800 hover:bg-red-600 text-gray-400 hover:text-white rounded-lg transition"
                                             title="Xóa khỏi yêu thích"
+                                            aria-label="Xóa khỏi yêu thích"
                                         >
                                             <Trash2 className="w-5 h-5" />
                                         </button>
                                     </div>
                                 </div>
                             </div>
-                        ))}
+                            );
+                        })}
                     </div>
                 )}
             </div>

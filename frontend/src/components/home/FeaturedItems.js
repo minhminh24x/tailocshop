@@ -69,8 +69,7 @@ export default function FeaturedItems() {
       {/* Lặp qua 'items' (từ state) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
         {items.map((item) => (
-          // [SỬA] Bọc ItemCard bằng Link, trỏ đến trang chi tiết
-          <Link key={item.id} to={`/items/${item.slug}/${item.unit}`}>
+          <Link key={item.id} to={`/items/${item.slug}/${item.baseUnit || item.allowedUnits?.[0] || 'PIECE'}`}>
             <ItemCard item={item} />
           </Link>
         ))}

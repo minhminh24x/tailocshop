@@ -1,101 +1,81 @@
 # TaiLocShop Backend - VPS Deployment Guide
 
-## 📋 Thông tin VPS
-- **IP:** 152.42.197.146
-- **Domain API:** api.minhminh24x.me
-- **Frontend:** shop.minhminh24x.me (Vercel)
+## Thông tin hạ tầng
+- **VPS Host:** `<YOUR_VPS_IP>`
+- **Domain API:** `api.minhminh24x.me`
+- **Frontend:** `shop.minhminh24x.me` (Vercel)
+
+> **Lưu ý bảo mật:** Không bao giờ lưu mật khẩu SSH, `DATABASE_URL`, `JWT_SECRET_KEY`, hoặc App Password trong tài liệu hay repository Git. Sử dụng SSH key và biến môi trường trực tiếp trên máy chủ.
 
 ---
 
-## 🚀 Hướng dẫn Deploy (Step-by-step)
+## Hướng dẫn Deploy (Step-by-step)
 
-### Bước 1: SSH vào VPS
+### Bước 1: SSH vào VPS (khuyến nghị SSH Key)
 ```bash
-ssh root@152.42.197.146
-# Password: LocLM112@a
+ssh <YOUR_USER>@<YOUR_VPS_IP>
 ```
 
-### Bước 2: Dọn dẹp hệ thống cũ
+### Bước 2: Cài đặt dependencies hệ thống
 ```bash
-# Dừng tất cả processes
-pkill -f "node" || true
-pkill -f "python" || true
-pm2 kill 2>/dev/null || true
-
-# Xóa thư mục cũ
-rm -rf /root/bot* /root/python* /var/www/* 2>/dev/null || true
-```
-
-### Bước 3: Cài đặt dependencies
-```bash
-# Update system
 apt update && apt upgrade -y
 
-# Cài đặt Node.js 20
+# Cài đặt Node.js 20 LTS
 curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
-apt install -y nodejs nginx certbot python3-certbot-nginx git
+apt install -y nodejs nginx certbot python3-certbot-nginx git ufw
 
 # Cài PM2
 npm install -g pm2
 
-# Verify
-node -v  # Should show v20.x.x
+node -v
 ```
 
-### Bước 4: Clone repository
+### Bước 3: Clone repository
 ```bash
 mkdir -p /var/www/tailocshop-backend
 cd /var/www/tailocshop-backend
-
-# Nếu repo ở GitHub:
-git clone https://github.com/YOUR_USERNAME/tailocshop.git .
-
-# Hoặc upload bằng SCP từ máy local:
-# scp -r ./backend root@152.42.197.146:/var/www/tailocshop-backend/
+git clone https://github.com/minhminh24x/tailocshop.git .
 ```
 
-### Bước 5: Cấu hình môi trường
+### Bước 4: Cấu hình môi trường (`.env`)
 ```bash
 cd /var/www/tailocshop-backend/backend
-npm install --production
-
-# Tạo file .env
+npm ci --omit=dev
+cp .env.example .env
+chmod 600 .env
 nano .env
 ```
 
-**Nội dung .env:**
-```env
-NODE_ENV=production
-DATABASE_URL="postgresql://tailocshopdb_user:VvxevradKIj8kXKyFPzMMPL3V0oxmmyw@dpg-d45hjrfdiees7389d8o0-a.singapore-postgres.render.com/tailocshopdb"
-JWT_SECRET_KEY="GENERATE_STRONG_SECRET_HERE"
-EMAIL_SERVICE="Gmail"
-EMAIL_USERNAME=loclm112.noreply@gmail.com
-EMAIL_PASSWORD=kolo pzhk uwcw ralv
-FRONTEND_URL=https://shop.minhminh24x.me
-```
+Điền đầy đủ biến môi trường:
+- `NODE_ENV=production`
+- `PORT=8080`
+- `DATABASE_URL="postgresql://<DB_USER>:<DB_PASSWORD>@<DB_HOST>:5432/<DB_NAME>"`
+- `JWT_SECRET_KEY` (tạo bằng `openssl rand -hex 64`)
+- `EMAIL_SERVICE="Gmail"`, `EMAIL_USERNAME`, `EMAIL_PASSWORD` (App Password)
+- `FRONTEND_URL="https://shop.minhminh24x.me"`
 
-### Bước 6: Setup Database
+### Bước 5: Backup & Migration Database an toàn
 ```bash
+# Luôn sao lưu trước khi migrate
+pg_dump "$DATABASE_URL" > "/var/backups/tailocshop_$(date +%Y%m%d_%H%M%S).sql"
+
 npx prisma generate
-npx prisma db push
+npx prisma migrate deploy
 ```
 
-### Bước 7: Cấu hình Nginx
-```bash
-nano /etc/nginx/sites-available/tailocshop-backend
-```
+> Không chạy `prisma db push --accept-data-loss` hoặc `prisma db seed` trên môi trường production.
 
-**Nội dung:**
+### Bước 6: Cấu hình Nginx Reverse Proxy (hỗ trợ WebSocket / Socket.io)
 ```nginx
 server {
     listen 80;
     server_name api.minhminh24x.me;
 
     location / {
-        proxy_pass http://localhost:8080;
+        proxy_pass http://127.0.0.1:8080;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection 'upgrade';
+        proxy_set_header Connection "upgrade";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -106,83 +86,41 @@ server {
 ```
 
 ```bash
-# Enable site
 ln -sf /etc/nginx/sites-available/tailocshop-backend /etc/nginx/sites-enabled/
 rm -f /etc/nginx/sites-enabled/default
-nginx -t && systemctl restart nginx
+nginx -t && systemctl reload nginx
 ```
 
-### Bước 8: Khởi động với PM2
+### Bước 7: Khởi động với PM2
 ```bash
-cd /var/www/tailocshop-backend/backend
-
-# Tạo ecosystem config
-cat > ecosystem.config.js << 'EOF'
-module.exports = {
-  apps: [{
-    name: 'tailocshop-backend',
-    script: 'server/index.js',
-    instances: 1,
-    autorestart: true,
-    watch: false,
-    max_memory_restart: '500M',
-    env: {
-      NODE_ENV: 'production',
-      PORT: 8080
-    }
-  }]
-};
-EOF
-
-pm2 start ecosystem.config.js
+pm2 start server/index.js --name tailocshop-backend --max-memory-restart 500M
 pm2 save
 pm2 startup
 ```
 
-### Bước 9: Cài SSL (HTTPS)
+### Bước 8: Cài SSL (HTTPS)
 ```bash
 certbot --nginx -d api.minhminh24x.me
 ```
 
 ---
 
-## ✅ Kiểm tra
+## Kiểm tra & Rollback
 
-1. **Test API:**
+1. **Health Check:**
    ```bash
-   curl https://api.minhminh24x.me/api/items
+   curl -fsS https://api.minhminh24x.me/api/health
    ```
-
 2. **Xem logs:**
    ```bash
-   pm2 logs
+   pm2 logs tailocshop-backend --lines 100
    ```
-
-3. **Restart app:**
+3. **Rollback code & DB khi cần:**
    ```bash
-   pm2 restart tailocshop-backend
+   git checkout <PREVIOUS_COMMIT_SHA>
+   npm ci --omit=dev
+   npx prisma generate
+   pm2 reload tailocshop-backend
+   # Nếu cần khôi phục DB từ bản backup:
+   # psql "$DATABASE_URL" < /var/backups/tailocshop_<TIMESTAMP>.sql
    ```
-
----
-
-## 🔧 Troubleshooting
-
-### Lỗi CORS
-Đảm bảo `FRONTEND_URL` trong `.env` đúng:
-```
-FRONTEND_URL=https://shop.minhminh24x.me
-```
-
-### Lỗi Database
-Check connection:
-```bash
-cd /var/www/tailocshop-backend/backend
-npx prisma db pull
-```
-
-### Lỗi PM2
-```bash
-pm2 delete all
-pm2 start ecosystem.config.js
-pm2 logs --lines 100
-```

@@ -5,26 +5,16 @@ import { protect, authorize } from '../middleware/auth.middleware.js';
 
 const router = express.Router();
 
-// [THÊM] Public route - Cho About page
+// Public stats for homepage / about page
 router.get('/public', statsController.getPublicStats);
 
-// [MỚI] Staff summary - Yêu cầu Staff hoặc Admin
-router.get('/staff-summary', protect, authorize('STAFF', 'ADMIN'), statsController.getStaffSummary);
+// Role-specific summaries
+router.get('/staff-summary', protect, authorize('STAFF', 'MANAGER', 'ADMIN'), statsController.getStaffSummary);
+router.get('/supplier-summary', protect, authorize('SUPPLIER', 'MANAGER', 'ADMIN'), statsController.getSupplierSummary);
 
-// [MỚI] Supplier summary - Yêu cầu Supplier hoặc Admin
-router.get('/supplier-summary', protect, authorize('SUPPLIER', 'ADMIN'), statsController.getSupplierSummary);
-
-// Routes bên dưới yêu cầu Admin hoặc Staff
-router.use(protect);
-router.use(authorize('ADMIN', 'STAFF'));
-
-// GET /api/stats/dashboard - Thống kê tổng quan
-router.get('/dashboard', statsController.getDashboardStats);
-
-// GET /api/stats/recent-orders - Đơn hàng gần đây
-router.get('/recent-orders', statsController.getRecentOrders);
-
-// GET /api/stats/low-stock - Sản phẩm sắp hết
-router.get('/low-stock', statsController.getLowStockItems);
+// Shop-wide KPIs restricted to ADMIN & MANAGER (prevent exposing total shop revenue to regular STAFF)
+router.get('/dashboard', protect, authorize('ADMIN', 'MANAGER'), statsController.getDashboardStats);
+router.get('/recent-orders', protect, authorize('ADMIN', 'MANAGER', 'STAFF'), statsController.getRecentOrders);
+router.get('/low-stock', protect, authorize('ADMIN', 'MANAGER', 'STAFF'), statsController.getLowStockItems);
 
 export default router;

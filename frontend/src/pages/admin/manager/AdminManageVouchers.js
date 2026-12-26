@@ -179,7 +179,7 @@ export default function AdminManageVouchers() {
             </div>
 
             {/* Table */}
-            <div className="bg-slate-900 rounded-xl overflow-hidden border border-white/10">
+            <div className="bg-slate-900 rounded-xl overflow-x-auto border border-white/10">
                 <table className="min-w-full text-white">
                     <thead className="bg-slate-800">
                         <tr>
@@ -319,7 +319,7 @@ export default function AdminManageVouchers() {
                                         className="w-full px-4 py-3 bg-slate-900 border border-white/10 rounded-xl text-white focus:outline-none focus:border-yellow-500"
                                     >
                                         <option value="PERCENTAGE">Phần trăm (%)</option>
-                                        <option value="FIXED">Số xu cố định</option>
+                                        <option value="FIXED_COIN">Số xu cố định</option>
                                     </select>
                                 </div>
 

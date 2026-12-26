@@ -1,6 +1,6 @@
 // File: frontend/src/pages/staff/StaffOrderManagement.js
 import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom'; // [THÊM]
+import { Link, useSearchParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import apiClient from '../../services/apiClient';
 import { formatNumber } from '../../utils/formatNumber';
@@ -8,11 +8,17 @@ import CancelOrderModal from '../../components/staff/CancelOrderModal';
 import { FaBan, FaEye } from 'react-icons/fa'; // [THÊM] FaEye
 
 export default function StaffOrderManagement() {
+    const [searchParams, setSearchParams] = useSearchParams();
+    const statusFromUrl = searchParams.get('status') || 'ALL';
     const [orders, setOrders] = useState([]);
     const [isLoading, setIsLoading] = useState(true);
-    const [filterStatus, setFilterStatus] = useState('ALL');
+    const [filterStatus, setFilterStatus] = useState(statusFromUrl);
     const [cancelModalOpen, setCancelModalOpen] = useState(false);
     const [selectedOrder, setSelectedOrder] = useState(null);
+
+    useEffect(() => {
+        setFilterStatus(statusFromUrl);
+    }, [statusFromUrl]);
 
     // Hàm tải đơn hàng
     const fetchOrders = async () => {
@@ -44,7 +50,28 @@ export default function StaffOrderManagement() {
         }
     };
 
-    // Cancel with reason
+    const handleCompleteOrder = async (order) => {
+        try {
+            if (order.paymentStatus === 'PAID') {
+                await apiClient.post(`/orders/admin/${order.id}/advance`);
+            } else {
+                await apiClient.post(`/orders/admin/${order.id}/confirm-complete`);
+            }
+            toast.success('Đã xác nhận thanh toán và hoàn tất đơn hàng!');
+            fetchOrders();
+        } catch (error) {
+            toast.error(error.response?.data?.message || 'Hoàn tất đơn hàng thất bại');
+        }
+    };
+
+    const handleSelectFilter = (status) => {
+        setFilterStatus(status);
+        if (status === 'ALL') {
+            setSearchParams({});
+        } else {
+            setSearchParams({ status });
+        }
+    };
     const handleCancelClick = (order) => {
         setSelectedOrder(order);
         setCancelModalOpen(true);
@@ -102,7 +129,7 @@ export default function StaffOrderManagement() {
                 {['ALL', 'PENDING', 'PREPARING', 'READY_FOR_DELIVERY', 'COMPLETED', 'CANCELLED'].map(status => (
                     <button
                         key={status}
-                        onClick={() => setFilterStatus(status)}
+                        onClick={() => handleSelectFilter(status)}
                         className={`px-4 py-2 rounded-full text-sm font-semibold whitespace-nowrap ${filterStatus === status
                             ? 'bg-pink-600 text-white'
                             : 'bg-gray-700 text-gray-300 hover:bg-gray-600'
@@ -116,7 +143,7 @@ export default function StaffOrderManagement() {
             {isLoading ? (
                 <p className="text-gray-400">Đang tải...</p>
             ) : (
-                <div className="bg-gray-900 shadow-lg rounded-lg overflow-hidden border border-gray-700">
+                <div className="bg-gray-900 shadow-lg rounded-lg overflow-x-auto border border-gray-700">
                     <table className="min-w-full text-white">
                         <thead className="bg-gray-800">
                             <tr>
@@ -188,7 +215,7 @@ export default function StaffOrderManagement() {
                                             )}
                                             {order.status === 'READY_FOR_DELIVERY' && (
                                                 <button
-                                                    onClick={() => handleUpdateStatus(order.id, 'COMPLETED')}
+                                                    onClick={() => handleCompleteOrder(order)}
                                                     className="bg-green-600 hover:bg-green-500 text-white px-3 py-1 rounded text-sm"
                                                 >
                                                     Hoàn tất

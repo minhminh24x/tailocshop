@@ -1,20 +1,38 @@
 // File: backend/server/service/order.service.js
+import crypto from 'crypto';
+import httpStatus from 'http-status';
 import prisma from '../lib/prisma.js';
 import ApiError from '../utils/ApiError.js';
 import { DEFAULT_TIMESLOT_ID } from '../utils/constants.js';
 import { UNIT_MULTIPLIER, calculatePriceForUnit } from '../utils/unitConstants.js';
-import httpStatus from 'http-status';
+import { parsePagination } from '../utils/pagination.js';
+import { sanitizeInGameName } from '../utils/sanitize.js';
+import {
+  emitNewOrder as socketEmitNewOrder,
+  emitOrderStatusChange as socketEmitOrderStatusChange,
+  emitLowStockAlert as socketEmitLowStockAlert,
+} from '../lib/socket.js';
+import { emailService } from './email.service.js';
 
-// [RESTORED] Real Socket.io functions with fail-safe wrapper
-import { emitNewOrder as socketEmitNewOrder, emitOrderStatusChange as socketEmitOrderStatusChange } from '../lib/socket.js';
-import { emailService } from './email.service.js'; // [THÊM] For order completion email
+const LOW_STOCK_THRESHOLD = 10;
 
-// [FIX] Fail-safe wrapper for Socket.io emit functions
+// Round monetary decimal values safely to 2 decimal places
+const round2 = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
+
+const ORDER_STATUS_FLOW = ['PENDING', 'PREPARING', 'READY_FOR_DELIVERY', 'COMPLETED'];
+
+const ALLOWED_STATUS_TRANSITIONS = {
+  PENDING: ['PREPARING', 'CANCELLED'],
+  PREPARING: ['READY_FOR_DELIVERY', 'CANCELLED'],
+  READY_FOR_DELIVERY: ['COMPLETED', 'CANCELLED'],
+  COMPLETED: [],
+  CANCELLED: [],
+};
+
 const emitNewOrder = (order) => {
   try {
     socketEmitNewOrder(order);
   } catch (e) {
-    // Log error but don't crash - Socket failure shouldn't break order flow
     if (process.env.NODE_ENV !== 'production') {
       console.error('[Socket.io] Failed to emit new order:', e.message);
     }
@@ -31,319 +49,476 @@ const emitOrderStatusChange = (order) => {
   }
 };
 
-// === HÀM HELPER (Giữ nguyên) ===
+const emitLowStockAlert = (item) => {
+  try {
+    socketEmitLowStockAlert(item);
+  } catch (e) {
+    if (process.env.NODE_ENV !== 'production') {
+      console.error('[Socket.io] Failed to emit low stock alert:', e.message);
+    }
+  }
+};
+
+/**
+ * Recalculate and update user's VIP level based on cumulative totalSpentCoin
+ */
 const updateUserVipLevel = async (tx, userId, newTotalSpent) => {
-  // [FIX] Parse Decimal to float
   const totalSpentFloat = parseFloat(newTotalSpent) || 0;
 
-  // [FIX] Wrap debug logs in NODE_ENV check
-  if (process.env.NODE_ENV !== 'production') {
-    console.log('[VIP DEBUG] updateUserVipLevel:', {
-      userId,
-      newTotalSpent,
-      totalSpentFloat,
-    });
-  }
-
-  // 1. Lấy tất cả các cấp VIP, sắp xếp GIẢM DẦN theo ngưỡng coin
   const allVipLevels = await tx.vipLevel.findMany({
     orderBy: { coinThreshold: 'desc' },
   });
 
-  if (process.env.NODE_ENV !== 'production') {
-    console.log('[VIP DEBUG] All VIP levels:', allVipLevels.map(v => ({
-      level: v.level,
-      threshold: parseFloat(v.coinThreshold)
-    })));
-  }
-
-  // 2. Tìm cấp VIP cao nhất mà user đạt được
-  let newVipLevelInt = 0; // Mặc định là 0 (Level 0)
+  let newVipLevelInt = 0;
   for (const level of allVipLevels) {
     const threshold = parseFloat(level.coinThreshold) || 0;
     if (totalSpentFloat >= threshold) {
-      newVipLevelInt = level.level; // Lấy level (là @id)
-      if (process.env.NODE_ENV !== 'production') {
-        console.log('[VIP DEBUG] User qualifies for level:', newVipLevelInt, 'threshold:', threshold);
-      }
+      newVipLevelInt = level.level;
       break;
     }
   }
 
-  if (process.env.NODE_ENV !== 'production') {
-    console.log('[VIP DEBUG] Final VIP level for user:', newVipLevelInt);
-  }
-
-  // 3. Cập nhật cho user
   await tx.user.update({
     where: { id: userId },
     data: { vipLevelInt: newVipLevelInt },
   });
 };
-// === KẾT THÚC HÀM HELPER ===
-
 
 /**
- * [ĐÃ SỬA] Tạo đơn hàng mới
- * - Thêm: Ghi log xuất kho (InventoryLog)
- * - Xóa: Logic cộng điểm VIP (chuyển sang updateOrderAdmin)
+ * Generate daily sequential order number (YYMMDD + 4-digit sequence, with collision suffix fallback)
  */
-const createOrder = async (userId, orderData) => {
-  const { items, inGameName, deliveryTimeSlotId, preferredCurrency } = orderData;
+const generateOrderNumber = async (tx, attempt = 0) => {
+  const now = new Date();
+  const vietnamTime = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Ho_Chi_Minh' }));
+  const year = vietnamTime.getFullYear().toString().slice(-2);
+  const month = (vietnamTime.getMonth() + 1).toString().padStart(2, '0');
+  const day = vietnamTime.getDate().toString().padStart(2, '0');
+  const datePrefix = `${year}${month}${day}`;
 
-  // 1. Kiểm tra dữ liệu đầu vào (Giữ nguyên)
-  if (!items || items.length === 0) {
-    throw new ApiError(httpStatus.BAD_REQUEST, 'Giỏ hàng không được rỗng');
-  }
-  // ... (các kiểm tra khác giữ nguyên)
-  if (!inGameName || inGameName.trim() === '') {
-    throw new ApiError(httpStatus.BAD_REQUEST, 'Vui lòng nhập tên trong game');
-  }
-  if (!deliveryTimeSlotId) {
-    throw new ApiError(httpStatus.BAD_REQUEST, 'Vui lòng chọn khung giờ giao hàng');
-  }
-  if (!preferredCurrency || !['COIN', 'USD'].includes(preferredCurrency)) {
-    throw new ApiError(httpStatus.BAD_REQUEST, 'Vui lòng chọn loại tiền tệ ưu tiên (COIN hoặc USD)');
-  }
+  const lastOrderToday = await tx.order.findFirst({
+    where: { orderNumber: { startsWith: datePrefix } },
+    orderBy: { orderNumber: 'desc' },
+    select: { orderNumber: true },
+  });
 
-  // 2. Bắt đầu GIAO DỊCH
-  try {
-    const newOrder = await prisma.$transaction(async (tx) => {
-
-      // [LOGIC TẠO MÃ ĐƠN HÀNG] (Giữ nguyên)
-      const now = new Date();
-      const vietnamTime = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Ho_Chi_Minh' }));
-      const year = vietnamTime.getFullYear().toString().slice(-2);
-      const month = (vietnamTime.getMonth() + 1).toString().padStart(2, '0');
-      const day = vietnamTime.getDate().toString().padStart(2, '0');
-      const datePrefix = `${year}${month}${day}`;
-      const lastOrderToday = await tx.order.findFirst({
-        where: { orderNumber: { startsWith: datePrefix } },
-        orderBy: { orderNumber: 'desc' },
-        select: { orderNumber: true },
-      });
-      let newSequence = 1;
-      if (lastOrderToday && lastOrderToday.orderNumber) {
-        const lastSequenceStr = lastOrderToday.orderNumber.slice(-4);
-        newSequence = parseInt(lastSequenceStr, 10) + 1;
-      }
-      const newOrderNumber = `${datePrefix}${newSequence.toString().padStart(4, '0')}`;
-
-      // 2.1. Lấy thông tin User (vẫn cần để tính discount)
-      const user = await tx.user.findFirstOrThrow({
-        where: { id: userId },
-        include: { vipLevel: true },
-      });
-
-      // 2.2. Lấy thông tin Items và Tỷ giá (Giữ nguyên)
-      const itemIds = items.map((item) => item.itemId);
-      const dbItems = await tx.item.findMany({
-        where: { id: { in: itemIds } },
-      });
-      const xuToUsdRateEntry = await tx.currencyExchangeRate.findUnique({
-        where: { rateType: 'XU_TO_USD' },
-      });
-      if (!xuToUsdRateEntry || !xuToUsdRateEntry.rate) {
-        throw new ApiError(httpStatus.INTERNAL_SERVER_ERROR, 'Lỗi hệ thống: Không tìm thấy tỷ giá XU sang USD.');
-      }
-      // const conversionRate = parseFloat(xuToUsdRateEntry.rate); // Dùng cho phần sau
-
-      // 2.3. Tính toán và kiểm tra kho (Sửa đổi)
-      let subTotalCoin = 0;
-      let subTotalUsd = 0;
-      const orderDetailsData = [];
-
-      // [SỬA ĐỔI] Chúng ta cần một mảng riêng để cập nhật kho
-      const itemsToUpdateStock = [];
-
-      // [OPTIMIZE] Tạo Map để O(1) lookup thay vì O(n) với find()
-      const itemsMap = new Map(dbItems.map(item => [item.id, item]));
-
-      for (const cartItem of items) {
-        const dbItem = itemsMap.get(cartItem.itemId); // O(1) lookup
-
-        if (!dbItem) {
-          throw new ApiError(httpStatus.NOT_FOUND, `Vật phẩm với ID ${cartItem.itemId} không tồn tại.`);
-        }
-
-        // [MỚI] Lấy đơn vị từ cart item, mặc định là baseUnit của item
-        const purchaseUnit = cartItem.unit || dbItem.baseUnit || 'PIECE';
-        const unitMultiplier = UNIT_MULTIPLIER[purchaseUnit] || 1;
-
-        // [MỚI] Validate đơn vị có trong allowedUnits không
-        const allowedUnits = dbItem.allowedUnits || ['PIECE'];
-        if (!allowedUnits.includes(purchaseUnit)) {
-          throw new ApiError(
-            httpStatus.BAD_REQUEST,
-            `Vật phẩm "${dbItem.name}" không hỗ trợ đơn vị "${purchaseUnit}". Cho phép: ${allowedUnits.join(', ')}`
-          );
-        }
-
-        // [MỚI] Tính số PIECE cần trừ kho (quantity × unit multiplier)
-        const piecesToDeduct = cartItem.quantity * unitMultiplier;
-
-        // Kiểm tra tồn kho (stock luôn lưu theo PIECE)
-        if (dbItem.stockQuantity < piecesToDeduct) {
-          const stockInUnit = Math.floor(dbItem.stockQuantity / unitMultiplier);
-          throw new ApiError(
-            httpStatus.BAD_REQUEST,
-            `Vật phẩm "${dbItem.name}" không đủ số lượng (còn ${stockInUnit} ${purchaseUnit}).`
-          );
-        }
-
-        // [MỚI] Tính giá dựa trên basePrice và unit multiplier
-        const basePriceCoin = parseFloat(dbItem.basePriceCoin) || parseFloat(dbItem.priceCoin) || 0;
-        const basePriceUsd = parseFloat(dbItem.basePriceUsd) || parseFloat(dbItem.priceUsd) || 0;
-        const baseUnit = dbItem.baseUnit || 'PIECE';
-
-        // Tính giá cho đơn vị được chọn
-        const pricePerUnitCoin = calculatePriceForUnit(basePriceCoin, baseUnit, purchaseUnit);
-        const pricePerUnitUsd = calculatePriceForUnit(basePriceUsd, baseUnit, purchaseUnit);
-
-        let price = 0;
-        let currencyForThisItem = 'COIN';
-
-        if (preferredCurrency === 'USD' && pricePerUnitUsd > 0) {
-          price = pricePerUnitUsd;
-          currencyForThisItem = 'USD';
-          subTotalUsd += (price * cartItem.quantity);
-        } else if (pricePerUnitCoin > 0) {
-          price = pricePerUnitCoin;
-          currencyForThisItem = 'COIN';
-          subTotalCoin += (price * cartItem.quantity);
-        } else {
-          throw new ApiError(httpStatus.BAD_REQUEST, `Vật phẩm "${dbItem.name}" không có thông tin giá.`);
-        }
-
-        const lineTotal = price * cartItem.quantity;
-        orderDetailsData.push({
-          itemId: dbItem.id,
-          quantity: cartItem.quantity,
-          priceAtPurchase: price,
-          unitAtPurchase: purchaseUnit, // [SỬA] Lưu đơn vị khách chọn
-          currencyAtPurchase: currencyForThisItem,
-          totalLineAmount: lineTotal,
-        });
-
-        // [SỬA] Trừ kho theo PIECE (quantity × multiplier)
-        itemsToUpdateStock.push({
-          id: dbItem.id,
-          quantityToDecrement: piecesToDeduct, // Số PIECE cần trừ
-        });
-      }
-
-      // ... (Kiểm tra timeSlot giữ nguyên)
-      if (deliveryTimeSlotId !== DEFAULT_TIMESLOT_ID) {
-        const timeSlot = await tx.deliveryTimeSlot.findFirst({
-          where: { id: deliveryTimeSlotId, isActive: true }
-        });
-        if (!timeSlot) {
-          throw new ApiError(httpStatus.BAD_REQUEST, 'Khung giờ bạn chọn không còn hợp lệ. Vui lòng chọn lại.');
-        }
-      }
-
-      // 2.4. Tính toán tổng đơn hàng (Giữ nguyên)
-      const vipDiscountPercent = user.vipLevel.discountPercent || 0;
-      const vipDiscountAmountCoin = subTotalCoin * (vipDiscountPercent / 100);
-      const totalAmountCoin = Math.ceil(subTotalCoin - vipDiscountAmountCoin);
-      const totalAmountUsd = subTotalUsd;
-
-      // 2.5. TẠO ĐƠN HÀNG (Order)
-      const createdOrder = await tx.order.create({
-        data: {
-          orderNumber: newOrderNumber,
-          customerUserId: userId,
-          inGameName: inGameName,
-          status: 'PENDING',
-          paymentStatus: 'UNPAID',
-          deliveryTimeSlotId: deliveryTimeSlotId,
-          subTotalCoin: subTotalCoin,
-          vipDiscountAmountCoin: vipDiscountAmountCoin,
-          totalAmountCoin: totalAmountCoin,
-          subTotalUsd: subTotalUsd,
-          totalAmountUsd: totalAmountUsd,
-          // [THÊM] Timeline: Set pendingAt khi tạo đơn
-          pendingAt: new Date(),
-          orderDetails: {
-            createMany: {
-              data: orderDetailsData,
-            },
-          },
-        },
-        include: {
-          // [THÊM] Cần include orderDetails để ghi log kho
-          orderDetails: true,
-        },
-      });
-
-      // 2.6. [NÂNG CẤP] THỰC THI CẬP NHẬT TỒN KHO VÀ GHI LOG KHO
-      const itemUpdateOps = [];
-
-      // Tạo các lệnh cập nhật kho
-      for (const item of itemsToUpdateStock) {
-        itemUpdateOps.push(
-          tx.item.update({
-            where: { id: item.id },
-            data: { stockQuantity: { decrement: item.quantityToDecrement } },
-            select: { id: true, stockQuantity: true } // Lấy stock mới
-          })
-        );
-      }
-
-      // Chạy cập nhật kho
-      const updatedItems = await Promise.all(itemUpdateOps);
-
-      // Tạo các lệnh ghi log kho
-      const logCreationOps = updatedItems.map((updatedItem) => {
-        // Lấy lại thông tin từ orderDetails để đảm bảo
-        const detail = createdOrder.orderDetails.find(d => d.itemId === updatedItem.id);
-
-        return tx.inventoryLog.create({
-          data: {
-            itemId: updatedItem.id,
-            userId: userId, // ID của customer thực hiện
-            orderId: createdOrder.id, //
-            quantityChange: -detail.quantity, // (Trừ kho)
-            newStockQuantity: updatedItem.stockQuantity, // (Stock sau khi trừ)
-            reason: 'ORDER_FULFILLED', //
-          }
-        });
-      });
-
-      // Chạy ghi log kho
-      await Promise.all(logCreationOps);
-
-      // 2.7. [ĐÃ XÓA] LOGIC CẬP NHẬT VIP
-      // Toàn bộ khối logic (totalEquivalentSpent, user.update, updateUserVipLevel)
-      // đã được xóa khỏi đây.
-
-      return createdOrder;
-    });
-
-    // [THÊM] Emit real-time event for new order
-    try {
-      emitNewOrder(newOrder);
-    } catch (e) {
-      console.error('[Socket.io] Failed to emit new order:', e.message);
+  let newSequence = 1;
+  if (lastOrderToday?.orderNumber) {
+    const seqPart = lastOrderToday.orderNumber.slice(6, 10);
+    const parsed = parseInt(seqPart, 10);
+    if (Number.isFinite(parsed)) {
+      newSequence = parsed + 1 + attempt;
     }
-
-    return newOrder;
-
-  } catch (error) {
-    // ... (Khối catch giữ nguyên)
-    if (error instanceof ApiError) {
-      throw error;
-    }
-    if (error.code === 'P2025' || error.code === 'P2018') {
-      throw new ApiError(httpStatus.BAD_REQUEST, 'Lỗi hệ thống: Không tìm thấy khung giờ giao hàng mặc định.');
-    }
-    throw new ApiError(httpStatus.INTERNAL_SERVER_ERROR, `Không thể tạo đơn hàng: ${error.message}`);
   }
+
+  if (attempt >= 2) {
+    const randSuffix = crypto.randomInt(10, 99);
+    return `${datePrefix}${newSequence.toString().padStart(4, '0')}${randSuffix}`;
+  }
+
+  return `${datePrefix}${newSequence.toString().padStart(4, '0')}`;
 };
 
 /**
- * [SỬA] Lấy danh sách đơn hàng CỦA TÔI (cho Customer)
- * @param {string} userId - ID của user
+ * Validate and compute voucher discount inside a transaction with atomic usageLimit increment
+ */
+const applyVoucherInTransaction = async (tx, voucherCode, subTotalCoin, afterVipCoin) => {
+  const normalizedCode = String(voucherCode).trim().toUpperCase();
+  const voucher = await tx.voucher.findUnique({
+    where: { code: normalizedCode },
+  });
+
+  if (!voucher) {
+    throw new ApiError(httpStatus.NOT_FOUND, 'Mã giảm giá không tồn tại');
+  }
+
+  if (!voucher.isActive) {
+    throw new ApiError(httpStatus.BAD_REQUEST, 'Mã giảm giá đã hết hiệu lực');
+  }
+
+  const now = new Date();
+  if (voucher.startDate && now < voucher.startDate) {
+    throw new ApiError(httpStatus.BAD_REQUEST, 'Mã giảm giá chưa có hiệu lực');
+  }
+
+  if (voucher.endDate && now > voucher.endDate) {
+    throw new ApiError(httpStatus.BAD_REQUEST, 'Mã giảm giá đã hết hạn');
+  }
+
+  if (voucher.minOrderValue !== null && voucher.minOrderValue !== undefined) {
+    const minVal = parseFloat(voucher.minOrderValue);
+    if (subTotalCoin < minVal) {
+      throw new ApiError(
+        httpStatus.BAD_REQUEST,
+        `Đơn hàng phải từ ${minVal} xu để áp dụng mã ${voucher.code}`
+      );
+    }
+  }
+
+  // Atomic concurrency-safe usageLimit increment
+  if (voucher.usageLimit !== null && voucher.usageLimit !== undefined) {
+    if (voucher.usageLimit <= 0) {
+      throw new ApiError(httpStatus.BAD_REQUEST, 'Mã giảm giá đã hết lượt sử dụng');
+    }
+    const updated = await tx.voucher.updateMany({
+      where: {
+        id: voucher.id,
+        isActive: true,
+        usedCount: { lt: voucher.usageLimit },
+      },
+      data: { usedCount: { increment: 1 } },
+    });
+    if (updated.count !== 1) {
+      throw new ApiError(httpStatus.BAD_REQUEST, 'Mã giảm giá đã hết lượt sử dụng');
+    }
+  } else {
+    await tx.voucher.update({
+      where: { id: voucher.id },
+      data: { usedCount: { increment: 1 } },
+    });
+  }
+
+  let discountAmount = 0;
+  if (voucher.discountType === 'PERCENTAGE') {
+    discountAmount = round2(subTotalCoin * (parseFloat(voucher.discountValue) / 100));
+    if (voucher.maxDiscount !== null && voucher.maxDiscount !== undefined) {
+      discountAmount = Math.min(discountAmount, parseFloat(voucher.maxDiscount));
+    }
+  } else {
+    discountAmount = parseFloat(voucher.discountValue) || 0;
+  }
+
+  discountAmount = Math.max(0, Math.min(Math.round(discountAmount), Math.max(0, afterVipCoin)));
+
+  return {
+    voucherId: voucher.id,
+    code: voucher.code,
+    discountAmount,
+  };
+};
+
+/**
+ * Create a new order with:
+ * - Atomic concurrency-safe PIECE stock deduction (aggregated across duplicate itemIds)
+ * - Active-item validation & multi-unit validation
+ * - Atomic voucher validation & redemption
+ * - Accurate PIECE-based InventoryLog & low-stock alerts
+ * - Order-number collision retries
+ */
+const createOrder = async (userId, orderData) => {
+  const {
+    items,
+    inGameName,
+    deliveryTimeSlotId,
+    preferredCurrency = 'COIN',
+    voucherCode,
+    notes,
+  } = orderData;
+
+  if (!items || !Array.isArray(items) || items.length === 0) {
+    throw new ApiError(httpStatus.BAD_REQUEST, 'Giỏ hàng không được rỗng');
+  }
+
+  const cleanInGameName = sanitizeInGameName(inGameName);
+  if (!cleanInGameName) {
+    throw new ApiError(httpStatus.BAD_REQUEST, 'Vui lòng nhập tên trong game');
+  }
+
+  if (!deliveryTimeSlotId) {
+    throw new ApiError(httpStatus.BAD_REQUEST, 'Vui lòng chọn khung giờ giao hàng');
+  }
+
+  if (!['COIN', 'USD'].includes(preferredCurrency)) {
+    throw new ApiError(httpStatus.BAD_REQUEST, 'Vui lòng chọn loại tiền tệ ưu tiên (COIN hoặc USD)');
+  }
+
+  const MAX_RETRIES = 3;
+  let lastError;
+
+  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+    try {
+      const txResult = await prisma.$transaction(async (tx) => {
+        const newOrderNumber = await generateOrderNumber(tx, attempt);
+
+        const user = await tx.user.findUnique({
+          where: { id: userId },
+          include: { vipLevel: true },
+        });
+        if (!user) {
+          throw new ApiError(httpStatus.NOT_FOUND, 'Không tìm thấy tài khoản người dùng');
+        }
+
+        // Validate delivery time slot (ensure default fallback slot exists if requested)
+        if (deliveryTimeSlotId === DEFAULT_TIMESLOT_ID) {
+          await tx.deliveryTimeSlot.upsert({
+            where: { id: DEFAULT_TIMESLOT_ID },
+            update: {},
+            create: {
+              id: DEFAULT_TIMESLOT_ID,
+              displayText: 'Giao hàng sớm nhất có thể',
+              isActive: true,
+              dayOfWeek: 0,
+              startTime: '00:00',
+              endTime: '23:59',
+            },
+          });
+        } else {
+          const timeSlot = await tx.deliveryTimeSlot.findFirst({
+            where: { id: deliveryTimeSlotId, isActive: true },
+          });
+          if (!timeSlot) {
+            throw new ApiError(
+              httpStatus.BAD_REQUEST,
+              'Khung giờ bạn chọn không còn hợp lệ. Vui lòng chọn lại.'
+            );
+          }
+        }
+
+        // Fetch unique items once
+        const uniqueItemIds = Array.from(new Set(items.map((item) => item.itemId)));
+        const dbItems = await tx.item.findMany({
+          where: { id: { in: uniqueItemIds } },
+        });
+        const itemsMap = new Map(dbItems.map((item) => [item.id, item]));
+
+        let subTotalCoin = 0;
+        let subTotalUsd = 0;
+        const orderDetailsData = [];
+
+        // Aggregate total PIECE deductions per unique itemId (handles duplicate itemIds across units)
+        const piecesByItemId = new Map();
+
+        for (const cartItem of items) {
+          if (!Number.isInteger(cartItem.quantity) || cartItem.quantity <= 0) {
+            throw new ApiError(httpStatus.BAD_REQUEST, 'Số lượng vật phẩm phải là số nguyên dương');
+          }
+
+          const dbItem = itemsMap.get(cartItem.itemId);
+          if (!dbItem) {
+            throw new ApiError(httpStatus.NOT_FOUND, `Vật phẩm với ID ${cartItem.itemId} không tồn tại.`);
+          }
+
+          if (!dbItem.isActive) {
+            throw new ApiError(httpStatus.BAD_REQUEST, `Vật phẩm "${dbItem.name}" hiện đã ngừng bán.`);
+          }
+
+          const purchaseUnit = cartItem.unit || dbItem.baseUnit || 'PIECE';
+          const unitMultiplier = UNIT_MULTIPLIER[purchaseUnit];
+          if (!unitMultiplier) {
+            throw new ApiError(httpStatus.BAD_REQUEST, `Đơn vị "${purchaseUnit}" không hợp lệ.`);
+          }
+
+          const allowedUnits = dbItem.allowedUnits?.length ? dbItem.allowedUnits : ['PIECE'];
+          if (!allowedUnits.includes(purchaseUnit)) {
+            throw new ApiError(
+              httpStatus.BAD_REQUEST,
+              `Vật phẩm "${dbItem.name}" không hỗ trợ đơn vị "${purchaseUnit}". Cho phép: ${allowedUnits.join(', ')}`
+            );
+          }
+
+          const piecesToDeduct = cartItem.quantity * unitMultiplier;
+          const prevTotal = piecesByItemId.get(dbItem.id) || 0;
+          const newTotal = prevTotal + piecesToDeduct;
+
+          if (dbItem.stockQuantity < newTotal) {
+            const stockInUnit = Math.floor(dbItem.stockQuantity / unitMultiplier);
+            throw new ApiError(
+              httpStatus.BAD_REQUEST,
+              `Vật phẩm "${dbItem.name}" không đủ số lượng (còn ${stockInUnit} ${purchaseUnit}).`
+            );
+          }
+          piecesByItemId.set(dbItem.id, newTotal);
+
+          const basePriceCoin = parseFloat(dbItem.basePriceCoin) || parseFloat(dbItem.priceCoin) || 0;
+          const basePriceUsd = parseFloat(dbItem.basePriceUsd) || parseFloat(dbItem.priceUsd) || 0;
+          const baseUnit = dbItem.baseUnit || 'PIECE';
+
+          const pricePerUnitCoin = calculatePriceForUnit(basePriceCoin, baseUnit, purchaseUnit);
+          const pricePerUnitUsd = calculatePriceForUnit(basePriceUsd, baseUnit, purchaseUnit);
+
+          let price = 0;
+          let currencyForThisItem = 'COIN';
+
+          if (preferredCurrency === 'USD' && pricePerUnitUsd > 0) {
+            price = pricePerUnitUsd;
+            currencyForThisItem = 'USD';
+            subTotalUsd = round2(subTotalUsd + round2(price * cartItem.quantity));
+          } else if (pricePerUnitCoin > 0) {
+            price = pricePerUnitCoin;
+            currencyForThisItem = 'COIN';
+            subTotalCoin = round2(subTotalCoin + round2(price * cartItem.quantity));
+          } else if (pricePerUnitUsd > 0) {
+            price = pricePerUnitUsd;
+            currencyForThisItem = 'USD';
+            subTotalUsd = round2(subTotalUsd + round2(price * cartItem.quantity));
+          } else {
+            throw new ApiError(httpStatus.BAD_REQUEST, `Vật phẩm "${dbItem.name}" không có thông tin giá.`);
+          }
+
+          const lineTotal = round2(price * cartItem.quantity);
+          orderDetailsData.push({
+            itemId: dbItem.id,
+            quantity: cartItem.quantity,
+            priceAtPurchase: price,
+            unitAtPurchase: purchaseUnit,
+            currencyAtPurchase: currencyForThisItem,
+            totalLineAmount: lineTotal,
+          });
+        }
+
+        // VIP discount applies to the COIN portion of the order
+        const vipDiscountPercent = user.vipLevel?.discountPercent || 0;
+        const vipDiscountAmountCoin = round2(subTotalCoin * (vipDiscountPercent / 100));
+        const afterVipCoin = Math.max(0, round2(subTotalCoin - vipDiscountAmountCoin));
+
+        // Optional voucher redemption (atomic inside transaction)
+        let voucherApplied = null;
+        let voucherDiscountCoin = 0;
+        if (voucherCode && String(voucherCode).trim() !== '') {
+          if (subTotalCoin <= 0) {
+            throw new ApiError(
+              httpStatus.BAD_REQUEST,
+              'Mã giảm giá chỉ áp dụng cho phần thanh toán bằng Xu.'
+            );
+          }
+          voucherApplied = await applyVoucherInTransaction(tx, voucherCode, subTotalCoin, afterVipCoin);
+          voucherDiscountCoin = voucherApplied.discountAmount;
+        }
+
+        const totalAmountCoin = Math.ceil(Math.max(0, round2(afterVipCoin - voucherDiscountCoin)));
+        const totalAmountUsd = round2(subTotalUsd);
+
+        // Combine user notes with auditable voucher note if voucher was applied
+        const noteParts = [];
+        if (notes && String(notes).trim()) {
+          noteParts.push(String(notes).trim());
+        }
+        if (voucherApplied) {
+          noteParts.push(`[Voucher: ${voucherApplied.code} -${voucherApplied.discountAmount} Xu]`);
+        }
+        const finalNotes = noteParts.length > 0 ? noteParts.join(' | ') : null;
+
+        // Atomic stock deduction sorted by itemId ascending to eliminate lock-order deadlocks
+        const sortedItemIds = Array.from(piecesByItemId.keys()).sort();
+        const deductedStockSnapshots = [];
+
+        for (const itemId of sortedItemIds) {
+          const totalPieces = piecesByItemId.get(itemId);
+          const dbItem = itemsMap.get(itemId);
+
+          const updateResult = await tx.item.updateMany({
+            where: {
+              id: itemId,
+              isActive: true,
+              stockQuantity: { gte: totalPieces },
+            },
+            data: {
+              stockQuantity: { decrement: totalPieces },
+            },
+          });
+
+          if (updateResult.count !== 1) {
+            throw new ApiError(
+              httpStatus.BAD_REQUEST,
+              `Vật phẩm "${dbItem.name}" vừa hết hàng hoặc không đủ tồn kho. Vui lòng thử lại.`
+            );
+          }
+
+          const refreshedItem = await tx.item.findUnique({
+            where: { id: itemId },
+            select: { id: true, name: true, stockQuantity: true },
+          });
+
+          deductedStockSnapshots.push({
+            id: refreshedItem.id,
+            name: refreshedItem.name,
+            piecesDeducted: totalPieces,
+            newStockQuantity: refreshedItem.stockQuantity,
+          });
+        }
+
+        // Create order + orderDetails
+        const createdOrder = await tx.order.create({
+          data: {
+            orderNumber: newOrderNumber,
+            customerUserId: userId,
+            inGameName: cleanInGameName,
+            status: 'PENDING',
+            paymentStatus: 'UNPAID',
+            deliveryTimeSlotId,
+            subTotalCoin,
+            vipDiscountAmountCoin,
+            totalAmountCoin,
+            subTotalUsd,
+            totalAmountUsd,
+            notes: finalNotes,
+            pendingAt: new Date(),
+            orderDetails: {
+              createMany: {
+                data: orderDetailsData,
+              },
+            },
+          },
+          include: {
+            orderDetails: true,
+          },
+        });
+
+        // Write accurate PIECE-based inventory logs for every deducted item
+        for (const snap of deductedStockSnapshots) {
+          await tx.inventoryLog.create({
+            data: {
+              itemId: snap.id,
+              userId,
+              orderId: createdOrder.id,
+              quantityChange: -snap.piecesDeducted,
+              newStockQuantity: snap.newStockQuantity,
+              reason: 'ORDER_FULFILLED',
+              notes: `Xuất kho cho đơn hàng #${createdOrder.orderNumber}`,
+            },
+          });
+        }
+
+        return {
+          order: {
+            ...createdOrder,
+            voucherApplied,
+          },
+          lowStockItems: deductedStockSnapshots.filter((s) => s.newStockQuantity <= LOW_STOCK_THRESHOLD),
+        };
+      });
+
+      // Emit real-time notifications outside transaction
+      emitNewOrder(txResult.order);
+      for (const lowItem of txResult.lowStockItems) {
+        emitLowStockAlert({
+          id: lowItem.id,
+          name: lowItem.name,
+          stockQuantity: lowItem.newStockQuantity,
+        });
+      }
+
+      return txResult.order;
+    } catch (error) {
+      lastError = error;
+      // Retry on concurrent orderNumber unique collision
+      if (error.code === 'P2002' && attempt < MAX_RETRIES - 1) {
+        continue;
+      }
+      if (error instanceof ApiError) {
+        throw error;
+      }
+      if (error.code === 'P2025' || error.code === 'P2018' || error.code === 'P2003') {
+        throw new ApiError(httpStatus.BAD_REQUEST, 'Dữ liệu liên kết không hợp lệ (khung giờ hoặc vật phẩm).');
+      }
+      throw new ApiError(httpStatus.INTERNAL_SERVER_ERROR, `Không thể tạo đơn hàng: ${error.message}`);
+    }
+  }
+
+  throw lastError;
+};
+
+/**
+ * Get current customer's orders
  */
 const getMyOrders = async (userId) => {
   return prisma.order.findMany({
@@ -351,41 +526,43 @@ const getMyOrders = async (userId) => {
     orderBy: { createdAt: 'desc' },
     select: {
       id: true,
-
-      // [THÊM DÒNG NÀY]
       orderNumber: true,
-
       status: true,
       paymentStatus: true,
       totalAmountCoin: true,
       totalAmountUsd: true,
+      notes: true,
       createdAt: true,
+      review: {
+        select: { id: true },
+      },
     },
   });
 };
 
 /**
- * [SỬA] Lấy chi tiết 1 đơn hàng CỦA TÔI (cho Customer)
- * @param {string} orderId - ID đơn hàng
- * @param {string} userId - ID của user
+ * Get a single order belonging to the logged-in customer
  */
 const getMyOrderById = async (orderId, userId) => {
-  const order = await prisma.order.findUnique({
+  const order = await prisma.order.findFirst({
     where: {
       id: orderId,
       customerUserId: userId,
     },
-    // [SỬA] Dùng 'include' sẽ tự động lấy 'orderNumber'
     include: {
       deliveryTimeSlot: true,
+      staff: {
+        select: { id: true, inGameName: true },
+      },
+      review: true,
       orderDetails: {
         include: {
           item: {
-            select: { id: true, name: true, thumbnailImageUrl: true }
-          }
-        }
-      }
-    }
+            select: { id: true, name: true, thumbnailImageUrl: true },
+          },
+        },
+      },
+    },
   });
 
   if (!order) {
@@ -395,23 +572,12 @@ const getMyOrderById = async (orderId, userId) => {
 };
 
 /**
- * [NÂNG CẤP] Lấy đơn hàng (cho Admin) với Pagination và Filter
- * @param {object} query - { page, limit, status, paymentStatus, fromDate, toDate }
+ * Get paginated orders for Admin / Manager / Staff
  */
 const getAllOrdersAdmin = async (query = {}) => {
-  const {
-    page = 1,
-    limit = 20,
-    status,
-    paymentStatus,
-    fromDate,
-    toDate,
-  } = query;
+  const { status, paymentStatus, fromDate, toDate, search } = query;
+  const { page, limit, skip, take } = parsePagination(query, { defaultLimit: 20, maxLimit: 100 });
 
-  const skip = (parseInt(page) - 1) * parseInt(limit);
-  const take = parseInt(limit);
-
-  // Build where clause
   const where = {};
   if (status) {
     where.status = status;
@@ -419,67 +585,79 @@ const getAllOrdersAdmin = async (query = {}) => {
   if (paymentStatus) {
     where.paymentStatus = paymentStatus;
   }
+  if (search && String(search).trim()) {
+    const keyword = String(search).trim();
+    where.OR = [
+      { orderNumber: { contains: keyword, mode: 'insensitive' } },
+      { inGameName: { contains: keyword, mode: 'insensitive' } },
+      { customer: { email: { contains: keyword, mode: 'insensitive' } } },
+    ];
+  }
   if (fromDate || toDate) {
     where.createdAt = {};
     if (fromDate) {
-      where.createdAt.gte = new Date(fromDate);
+      const d = new Date(fromDate);
+      if (!Number.isNaN(d.getTime())) where.createdAt.gte = d;
     }
     if (toDate) {
-      where.createdAt.lte = new Date(toDate);
+      const d = new Date(toDate);
+      if (!Number.isNaN(d.getTime())) where.createdAt.lte = d;
     }
+    if (Object.keys(where.createdAt).length === 0) delete where.createdAt;
   }
 
-  // Get total count for pagination
-  const total = await prisma.order.count({ where });
-
-  // Get paginated orders
-  const orders = await prisma.order.findMany({
-    where,
-    orderBy: { createdAt: 'desc' },
-    skip,
-    take,
-    include: {
-      customer: {
-        select: { inGameName: true, email: true }
-      }
-    }
-  });
+  const [total, orders] = await Promise.all([
+    prisma.order.count({ where }),
+    prisma.order.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      skip,
+      take,
+      include: {
+        customer: {
+          select: { inGameName: true, email: true },
+        },
+        staff: {
+          select: { id: true, inGameName: true },
+        },
+      },
+    }),
+  ]);
 
   return {
     data: orders,
     pagination: {
-      page: parseInt(page),
-      limit: parseInt(limit),
+      page,
+      limit,
       total,
       totalPages: Math.ceil(total / take),
-    }
+    },
   };
 };
 
 /**
- * [MỚI] Lấy chi tiết 1 đơn hàng (cho Admin)
- * @param {string} orderId - ID đơn hàng
+ * Get full order details for Admin / Manager / Staff
  */
 const getOrderByIdAdmin = async (orderId) => {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
-    // [SỬA] Dùng 'include' sẽ tự động lấy 'orderNumber'
     include: {
       customer: {
-        select: { id: true, inGameName: true, email: true, vipLevelInt: true }
+        select: { id: true, inGameName: true, email: true, vipLevelInt: true },
       },
       staff: {
-        select: { id: true, inGameName: true }
+        select: { id: true, inGameName: true },
       },
       deliveryTimeSlot: true,
+      review: true,
       orderDetails: {
         include: {
           item: {
-            select: { id: true, name: true, thumbnailImageUrl: true }
-          }
-        }
-      }
-    }
+            select: { id: true, name: true, thumbnailImageUrl: true },
+          },
+        },
+      },
+    },
   });
 
   if (!order) {
@@ -488,14 +666,6 @@ const getOrderByIdAdmin = async (orderId) => {
   return order;
 };
 
-// [MỚI] Định nghĩa thứ tự trạng thái
-const ORDER_STATUS_FLOW = ['PENDING', 'PREPARING', 'READY_FOR_DELIVERY', 'COMPLETED'];
-
-/**
- * [MỚI] Lấy trạng thái tiếp theo trong flow
- * @param {string} currentStatus - Trạng thái hiện tại
- * @returns {string|null} - Trạng thái tiếp theo hoặc null nếu đã cuối
- */
 const getNextStatus = (currentStatus) => {
   const currentIndex = ORDER_STATUS_FLOW.indexOf(currentStatus);
   if (currentIndex === -1 || currentIndex >= ORDER_STATUS_FLOW.length - 1) {
@@ -504,29 +674,16 @@ const getNextStatus = (currentStatus) => {
   return ORDER_STATUS_FLOW[currentIndex + 1];
 };
 
-/**
- * [MỚI] Chuyển đơn hàng sang bước tiếp theo
- * Flow: PENDING → PREPARING → READY_FOR_DELIVERY → COMPLETED
- * 
- * @param {string} orderId - ID đơn hàng
- * @param {string} adminUserId - ID của admin/staff thực hiện
- * @returns {Promise<Order>}
- */
 const advanceOrderStatus = async (orderId, adminUserId) => {
-  // 1. Lấy đơn hàng hiện tại
   const order = await prisma.order.findUnique({
     where: { id: orderId },
-    include: {
-      orderDetails: true,
-      customer: true,
-    },
+    select: { id: true, status: true, paymentStatus: true },
   });
 
   if (!order) {
     throw new ApiError(httpStatus.NOT_FOUND, 'Không tìm thấy đơn hàng');
   }
 
-  // 2. Kiểm tra đơn hàng đã chốt chưa
   if (order.status === 'COMPLETED' || order.status === 'CANCELLED') {
     throw new ApiError(
       httpStatus.BAD_REQUEST,
@@ -534,16 +691,11 @@ const advanceOrderStatus = async (orderId, adminUserId) => {
     );
   }
 
-  // 3. Lấy trạng thái tiếp theo
   const nextStatus = getNextStatus(order.status);
   if (!nextStatus) {
-    throw new ApiError(
-      httpStatus.BAD_REQUEST,
-      'Đơn hàng đã ở trạng thái cuối cùng.'
-    );
+    throw new ApiError(httpStatus.BAD_REQUEST, 'Đơn hàng đã ở trạng thái cuối cùng.');
   }
 
-  // 4. Nếu chuyển sang COMPLETED, kiểm tra thanh toán
   if (nextStatus === 'COMPLETED' && order.paymentStatus !== 'PAID') {
     throw new ApiError(
       httpStatus.BAD_REQUEST,
@@ -551,231 +703,122 @@ const advanceOrderStatus = async (orderId, adminUserId) => {
     );
   }
 
-  // 5. Gọi updateOrderAdmin với status mới
   return updateOrderAdmin(orderId, { status: nextStatus }, adminUserId);
 };
 
-/**
- * [MỚI] Xác nhận thanh toán và tự động hoàn thành đơn hàng
- * 
- * @param {string} orderId - ID đơn hàng
- * @param {string} adminUserId - ID của admin/staff thực hiện
- * @returns {Promise<Order>}
- */
 const confirmPaymentAndComplete = async (orderId, adminUserId) => {
-  // 1. Lấy đơn hàng hiện tại
-  const order = await prisma.order.findUnique({
-    where: { id: orderId },
-  });
-
-  if (!order) {
-    throw new ApiError(httpStatus.NOT_FOUND, 'Không tìm thấy đơn hàng');
-  }
-
-  // 2. Kiểm tra đơn hàng đã chốt chưa
-  if (order.status === 'COMPLETED' || order.status === 'CANCELLED') {
-    throw new ApiError(
-      httpStatus.BAD_REQUEST,
-      'Không thể cập nhật đơn hàng đã hoàn thành hoặc đã hủy.'
-    );
-  }
-
-  // 3. Gọi updateOrderAdmin với PAID + COMPLETED
-  return updateOrderAdmin(orderId, {
-    paymentStatus: 'PAID',
-    status: 'COMPLETED'
-  }, adminUserId);
+  return updateOrderAdmin(
+    orderId,
+    {
+      paymentStatus: 'PAID',
+      status: 'COMPLETED',
+      _allowFastComplete: true,
+    },
+    adminUserId
+  );
 };
 
 /**
- * [NÂNG CẤP LỚN] Cập nhật 1 đơn hàng (cho Admin)
- * - Thêm: Chặn sửa đơn hàng đã chốt (COMPLETED, CANCELLED).
- * - Thêm: Hoàn kho (InventoryLog) khi chuyển sang CANCELLED.
- * - Thêm: Cộng điểm VIP (totalSpentCoin) khi chuyển sang COMPLETED.
- * * @param {string} orderId - ID đơn hàng
- * @param {object} updateBody - { status, paymentStatus }
- * @param {string} adminUserId - ID của admin/staff thực hiện
+ * Concurrency-safe Admin/Staff order update:
+ * - Reads & locks order inside transaction via conditional updateMany
+ * - Enforces state transition machine & prevents PAID -> UNPAID downgrade
+ * - Restores full PIECE quantity (quantity * UNIT_MULTIPLIER[unitAtPurchase]) on CANCELLED
+ * - Credits VIP points atomically on COMPLETED
+ * - Populates item names properly for completion email
  */
 const updateOrderAdmin = async (orderId, updateBody, adminUserId) => {
-  const { status, paymentStatus, cancelReason } = updateBody;
+  const { status, paymentStatus, cancelReason, staffUserId, _allowFastComplete } = updateBody;
 
-  // 1. Lấy trạng thái đơn hàng HIỆN TẠI
-  // Cần include orderDetails (để hoàn kho) và customer (để cộng VIP)
-  const order = await prisma.order.findUnique({
-    where: { id: orderId },
-    include: {
-      orderDetails: true, //
-      customer: true, //
-    },
-  });
-
-  if (!order) {
-    throw new ApiError(httpStatus.NOT_FOUND, 'Không tìm thấy đơn hàng');
-  }
-
-  // 2. [YÊU CẦU] Chặn cập nhật nếu đơn hàng đã chốt
-  if (order.status === 'COMPLETED' || order.status === 'CANCELLED') {
-    throw new ApiError(
-      httpStatus.BAD_REQUEST,
-      'Không thể cập nhật đơn hàng đã hoàn thành hoặc đã hủy.'
-    );
-  }
-
-  // [MỚI] 2.5 Kiểm tra quyền sở hữu đơn hàng
-  // Nếu đơn hàng đã có người nhận (staffUserId), chỉ người đó hoặc Admin mới được sửa
-  if (order.staffUserId && order.staffUserId !== adminUserId) {
-    // Lấy thông tin người đang thực hiện
-    const currentUser = await prisma.user.findUnique({
-      where: { id: adminUserId },
-      select: { role: true, inGameName: true }
+  const result = await prisma.$transaction(async (tx) => {
+    const order = await tx.order.findUnique({
+      where: { id: orderId },
+      include: {
+        orderDetails: {
+          include: {
+            item: { select: { id: true, name: true } },
+          },
+        },
+        customer: true,
+      },
     });
 
-    // Chỉ Admin mới được override đơn hàng của người khác
-    if (currentUser?.role !== 'ADMIN') {
-      // Lấy tên người sở hữu để hiển thị
-      const ownerStaff = await prisma.user.findUnique({
+    if (!order) {
+      throw new ApiError(httpStatus.NOT_FOUND, 'Không tìm thấy đơn hàng');
+    }
+
+    if (order.status === 'COMPLETED' || order.status === 'CANCELLED') {
+      throw new ApiError(
+        httpStatus.BAD_REQUEST,
+        'Không thể cập nhật đơn hàng đã hoàn thành hoặc đã hủy.'
+      );
+    }
+
+    // Check actor role & order ownership
+    const currentUser = await tx.user.findUnique({
+      where: { id: adminUserId },
+      select: { role: true, inGameName: true },
+    });
+
+    const isPrivileged = currentUser?.role === 'ADMIN' || currentUser?.role === 'MANAGER';
+
+    if (order.staffUserId && order.staffUserId !== adminUserId && !isPrivileged) {
+      const ownerStaff = await tx.user.findUnique({
         where: { id: order.staffUserId },
-        select: { inGameName: true }
+        select: { inGameName: true },
       });
       throw new ApiError(
         httpStatus.FORBIDDEN,
         `Bạn không có quyền chỉnh sửa đơn hàng này. Đơn hàng đã được giao cho "${ownerStaff?.inGameName || 'Staff khác'}".`
       );
     }
-  }
 
-  // 3. Bắt đầu GIAO DỊCH để đảm bảo toàn vẹn dữ liệu
-  return prisma.$transaction(async (tx) => {
-
-    // 4. [YÊU CẦU] XỬ LÝ LOGIC HỦY ĐƠN (HOÀN KHO)
-    // Chỉ chạy khi trạng thái MỚI là CANCELLED
-    if (status === 'CANCELLED') {
-      const itemUpdates = [];
-      const inventoryLogs = [];
-
-      // Loop qua các sản phẩm trong đơn hàng
-      for (const detail of order.orderDetails) {
-        itemUpdates.push(
-          tx.item.update({
-            where: { id: detail.itemId },
-            data: { stockQuantity: { increment: detail.quantity } }, // Hoàn kho (tăng)
-            select: { id: true, stockQuantity: true },
-          })
-        );
-      }
-
-      const updatedItems = await Promise.all(itemUpdates);
-
-      // Ghi log việc hoàn kho này
-      updatedItems.forEach((item, index) => {
-        const detail = order.orderDetails.find(d => d.itemId === item.id); // Tìm đúng detail
-        inventoryLogs.push(
-          tx.inventoryLog.create({
-            data: {
-              itemId: detail.itemId,
-              userId: adminUserId, // Admin là người thực hiện
-              orderId: order.id, //
-              quantityChange: detail.quantity, // (Số dương)
-              newStockQuantity: item.stockQuantity, //
-              reason: 'ADMIN_ADJUSTMENT', //
-              notes: 'Hoàn kho do admin hủy đơn hàng', //
-            },
-          })
-        );
-      });
-      await Promise.all(inventoryLogs);
+    // Enforce paymentStatus monotonicity (prevent PAID -> UNPAID tampering)
+    if (paymentStatus === 'UNPAID' && order.paymentStatus === 'PAID') {
+      throw new ApiError(
+        httpStatus.BAD_REQUEST,
+        'Không thể chuyển đơn hàng đã thanh toán về trạng thái chưa thanh toán.'
+      );
     }
 
-    // 5. [YÊU CẦU] XỬ LÝ LOGIC HOÀN THÀNH (CỘNG ĐIỂM VIP)
-    // Chỉ chạy khi trạng thái MỚI là COMPLETED
+    // Enforce valid state machine transitions
+    if (status && status !== order.status) {
+      const allowed = ALLOWED_STATUS_TRANSITIONS[order.status] || [];
+      const isFastCompleteAllowed =
+        _allowFastComplete &&
+        status === 'COMPLETED' &&
+        ['PREPARING', 'READY_FOR_DELIVERY'].includes(order.status);
+
+      if (!allowed.includes(status) && !isFastCompleteAllowed) {
+        throw new ApiError(
+          httpStatus.BAD_REQUEST,
+          `Không thể chuyển trạng thái từ ${order.status} sang ${status}.`
+        );
+      }
+    }
+
+    // Completion requires PAID
     if (status === 'COMPLETED') {
-      // Kiểm tra thanh toán
-      // Đơn hàng phải được đánh dấu là PAID (hoặc trong body, hoặc đã PAID từ trước)
-      const isPaid = (paymentStatus === 'PAID' || order.paymentStatus === 'PAID');
+      const isPaid = paymentStatus === 'PAID' || order.paymentStatus === 'PAID';
       if (!isPaid) {
         throw new ApiError(
           httpStatus.BAD_REQUEST,
           'Không thể hoàn thành đơn hàng chưa thanh toán.'
         );
       }
-
-      // Chỉ cộng điểm nếu đơn hàng có gắn với 1 customer
-      if (order.customerUserId && order.customer) {
-        // Lấy tỷ giá (bắt buộc)
-        const xuToUsdRateEntry = await tx.currencyExchangeRate.findUnique({
-          where: { rateType: 'XU_TO_USD' },
-        });
-
-        if (!xuToUsdRateEntry || !xuToUsdRateEntry.rate || parseFloat(xuToUsdRateEntry.rate) <= 0) {
-          // Nếu lỗi tỷ giá, chúng ta rollback transaction
-          throw new ApiError(httpStatus.INTERNAL_SERVER_ERROR, 'Lỗi hệ thống: Tỷ giá XU sang USD không hợp lệ. Không thể cộng điểm VIP.');
-        }
-
-        const conversionRate = parseFloat(xuToUsdRateEntry.rate);
-
-        // Tính tổng chi tiêu quy đổi
-        // [SỬA] USD -> Xu thì dùng Math.floor() để làm tròn xuống
-        // Ví dụ: 340.000$ / 100.000 = 3.4 -> floor() = 3 Xu tích lũy
-        const usdSpentInCoinValue = Math.floor(parseFloat(order.totalAmountUsd) / conversionRate);
-        const totalEquivalentSpent = parseFloat(order.totalAmountCoin) + usdSpentInCoinValue;
-
-        // [DEBUG] Log VIP calculation - wrapped in NODE_ENV check
-        if (process.env.NODE_ENV !== 'production') {
-          console.log('[VIP DEBUG] Order COMPLETED:', {
-            orderId: order.id,
-            customerId: order.customerUserId,
-            totalAmountCoin: order.totalAmountCoin,
-            totalAmountUsd: order.totalAmountUsd,
-            conversionRate,
-            usdSpentInCoinValue,
-            totalEquivalentSpent,
-          });
-        }
-
-        if (totalEquivalentSpent > 0) {
-          // Cập nhật tổng chi tiêu cho user
-          const updatedUser = await tx.user.update({
-            where: { id: order.customerUserId },
-            data: {
-              totalSpentCoin: {
-                increment: totalEquivalentSpent,
-              },
-            },
-            select: { totalSpentCoin: true },
-          });
-
-          // [DEBUG] Log after update - wrapped in NODE_ENV check
-          if (process.env.NODE_ENV !== 'production') {
-            console.log('[VIP DEBUG] User totalSpentCoin updated:', {
-              userId: order.customerUserId,
-              newTotalSpentCoin: updatedUser.totalSpentCoin,
-            });
-          }
-
-          // Cập nhật lại cấp VIP
-          await updateUserVipLevel(tx, order.customerUserId, updatedUser.totalSpentCoin);
-          if (process.env.NODE_ENV !== 'production') {
-            console.log('[VIP DEBUG] VIP level updated for user:', order.customerUserId);
-          }
-        }
-      }
     }
 
-    // 6. Cập nhật trạng thái cuối cùng cho đơn hàng
-    // [THÊM] Xây dựng data object với timeline
-    const updateData = {
-      status: status,
-      paymentStatus: paymentStatus,
-    };
+    const updateData = {};
+    if (status) updateData.status = status;
+    if (paymentStatus) updateData.paymentStatus = paymentStatus;
 
-    // [FIX] Chỉ set staffUserId khi:
-    // - Đơn hàng chưa có người nhận (order.staffUserId is null)
-    // - VÀ đang chuyển sang PREPARING (nhận đơn lần đầu)
-    if (!order.staffUserId && status === 'PREPARING') {
+    // Staff assignment tracking
+    if (staffUserId !== undefined && isPrivileged) {
+      updateData.staffUserId = staffUserId;
+    } else if (!order.staffUserId && status && ['PREPARING', 'READY_FOR_DELIVERY', 'COMPLETED'].includes(status)) {
       updateData.staffUserId = adminUserId;
     }
 
-    // [THÊM] Set timeline timestamp dựa trên status mới
+    // Status timeline timestamps
     if (status) {
       const now = new Date();
       switch (status) {
@@ -794,62 +837,150 @@ const updateOrderAdmin = async (orderId, updateBody, adminUserId) => {
         case 'CANCELLED':
           updateData.cancelledAt = now;
           if (cancelReason) {
-            updateData.cancelReason = cancelReason;
+            updateData.cancelReason = String(cancelReason).trim();
           }
           break;
       }
     }
 
-    const updatedOrder = await tx.order.update({
-      where: { id: orderId },
+    // Atomic conditional update FIRST so concurrent CANCEL/COMPLETE requests cannot double-apply side effects
+    const claimResult = await tx.order.updateMany({
+      where: {
+        id: orderId,
+        status: order.status,
+      },
       data: updateData,
     });
 
-    // [THÊM] Emit real-time event for order status change
-    try {
-      emitOrderStatusChange({
-        ...updatedOrder,
-        customerUserId: order.customerUserId
-      });
-    } catch (e) {
-      console.error('[Socket.io] Failed to emit order status:', e.message);
+    if (claimResult.count !== 1) {
+      throw new ApiError(
+        httpStatus.CONFLICT,
+        'Đơn hàng vừa được cập nhật bởi thao tác khác. Vui lòng tải lại trang.'
+      );
     }
 
-    // [FIX] Trả về thêm email data để gửi email NGOÀI transaction
+    // SIDE EFFECT 1: Restore multi-unit PIECE stock when transitioning to CANCELLED
+    if (status === 'CANCELLED') {
+      const restorePiecesByItem = new Map();
+      for (const detail of order.orderDetails) {
+        const multiplier = UNIT_MULTIPLIER[detail.unitAtPurchase] || 1;
+        const piecesToRestore = detail.quantity * multiplier;
+        restorePiecesByItem.set(
+          detail.itemId,
+          (restorePiecesByItem.get(detail.itemId) || 0) + piecesToRestore
+        );
+      }
+
+      const sortedItemIds = Array.from(restorePiecesByItem.keys()).sort();
+      for (const itemId of sortedItemIds) {
+        const piecesToRestore = restorePiecesByItem.get(itemId);
+        const updatedItem = await tx.item.update({
+          where: { id: itemId },
+          data: { stockQuantity: { increment: piecesToRestore } },
+          select: { id: true, stockQuantity: true },
+        });
+
+        await tx.inventoryLog.create({
+          data: {
+            itemId,
+            userId: adminUserId,
+            orderId: order.id,
+            quantityChange: piecesToRestore,
+            newStockQuantity: updatedItem.stockQuantity,
+            reason: 'ADMIN_ADJUSTMENT',
+            notes: cancelReason
+              ? `Hoàn kho do hủy đơn #${order.orderNumber}: ${cancelReason}`
+              : `Hoàn kho do hủy đơn #${order.orderNumber}`,
+          },
+        });
+      }
+    }
+
+    // SIDE EFFECT 2: Credit cumulative spend & recalculate VIP level on COMPLETED
+    if (status === 'COMPLETED' && order.customerUserId && order.customer) {
+      const totalUsd = parseFloat(order.totalAmountUsd) || 0;
+      const totalCoin = parseFloat(order.totalAmountCoin) || 0;
+      let usdSpentInCoinValue = 0;
+
+      if (totalUsd > 0) {
+        const xuToUsdRateEntry = await tx.currencyExchangeRate.findUnique({
+          where: { rateType: 'XU_TO_USD' },
+        });
+
+        if (!xuToUsdRateEntry || !xuToUsdRateEntry.rate || parseFloat(xuToUsdRateEntry.rate) <= 0) {
+          throw new ApiError(
+            httpStatus.INTERNAL_SERVER_ERROR,
+            'Lỗi hệ thống: Tỷ giá XU sang USD không hợp lệ. Không thể cộng điểm VIP.'
+          );
+        }
+
+        const conversionRate = parseFloat(xuToUsdRateEntry.rate);
+        usdSpentInCoinValue = Math.floor(totalUsd / conversionRate);
+      }
+
+      const totalEquivalentSpent = round2(totalCoin + usdSpentInCoinValue);
+
+      if (totalEquivalentSpent > 0) {
+        const updatedUser = await tx.user.update({
+          where: { id: order.customerUserId },
+          data: {
+            totalSpentCoin: { increment: totalEquivalentSpent },
+          },
+          select: { totalSpentCoin: true },
+        });
+
+        await updateUserVipLevel(tx, order.customerUserId, updatedUser.totalSpentCoin);
+      }
+    }
+
+    const updatedOrder = await tx.order.findUnique({
+      where: { id: orderId },
+    });
+
     return {
       order: updatedOrder,
-      shouldSendEmail: status === 'COMPLETED' && order.customer?.email,
-      emailData: status === 'COMPLETED' ? {
-        customerEmail: order.customer?.email,
-        customerName: order.inGameName,
-        orderNumber: order.orderNumber,
-        orderDetails: order.orderDetails.map(d => ({
-          itemName: d.item?.name || 'Vật phẩm',
-          quantity: d.quantity,
-          totalLineAmount: d.totalLineAmount,
-          currencyAtPurchase: d.currencyAtPurchase
-        })),
-        totalAmountCoin: parseFloat(order.totalAmountCoin) || 0,
-        totalAmountUsd: parseFloat(order.totalAmountUsd) || 0,
-        staffUserId: order.staffUserId || adminUserId,
-      } : null,
+      customerUserId: order.customerUserId,
+      shouldSendEmail: status === 'COMPLETED' && Boolean(order.customer?.email),
+      emailData:
+        status === 'COMPLETED'
+          ? {
+              customerEmail: order.customer?.email,
+              customerName: order.inGameName,
+              orderNumber: order.orderNumber,
+              orderDetails: order.orderDetails.map((d) => ({
+                itemName: d.item?.name || 'Vật phẩm',
+                quantity: d.quantity,
+                unitAtPurchase: d.unitAtPurchase,
+                totalLineAmount: d.totalLineAmount,
+                currencyAtPurchase: d.currencyAtPurchase,
+              })),
+              totalAmountCoin: parseFloat(order.totalAmountCoin) || 0,
+              totalAmountUsd: parseFloat(order.totalAmountUsd) || 0,
+              staffUserId: updatedOrder.staffUserId || adminUserId,
+            }
+          : null,
     };
   });
 
-  // [FIX] Gửi email NGOÀI transaction để không block database operations
+  // Real-time update outside transaction
+  emitOrderStatusChange({
+    ...result.order,
+    customerUserId: result.customerUserId,
+  });
+
+  // Fire-and-forget completion email outside transaction
   if (result.shouldSendEmail && result.emailData) {
-    // Fire-and-forget: không await để không block response
     (async () => {
       try {
         const staffUser = await prisma.user.findUnique({
           where: { id: result.emailData.staffUserId },
-          select: { inGameName: true }
+          select: { inGameName: true },
         });
 
         await emailService.sendOrderCompletionEmail({
           ...result.emailData,
           staffName: staffUser?.inGameName || 'Admin',
-          completedAt: new Date(),
+          completedAt: result.order.completedAt || new Date(),
         });
       } catch (emailError) {
         console.error('[Email] Failed to send completion email:', emailError.message);
@@ -860,8 +991,6 @@ const updateOrderAdmin = async (orderId, updateBody, adminUserId) => {
   return result.order;
 };
 
-
-// Export tất cả các hàm
 export const orderService = {
   createOrder,
   getMyOrders,
@@ -869,8 +998,8 @@ export const orderService = {
   getAllOrdersAdmin,
   getOrderByIdAdmin,
   updateOrderAdmin,
-  // [MỚI] Thêm các hàm order flow
   advanceOrderStatus,
   confirmPaymentAndComplete,
   getNextStatus,
+  ALLOWED_STATUS_TRANSITIONS,
 };

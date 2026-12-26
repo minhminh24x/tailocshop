@@ -1,52 +1,43 @@
 // File: frontend/src/services/supplierSubmissionService.js
 import apiClient from './apiClient';
 
-// Lấy danh sách phiếu nhập kho
+const extractError = (error) => {
+  return error.response?.data || { message: error.message || 'Lỗi kết nối máy chủ' };
+};
+
 export const getSubmissions = async (status = '') => {
   try {
-    const params = new URLSearchParams();
-    if (status) {
-      params.append('status', status);
-    }
+    const params = status ? { status } : {};
     const { data } = await apiClient.get('/supplier-submissions', { params });
     return data;
   } catch (error) {
-    throw error.response.data;
+    throw extractError(error);
   }
 };
 
-// Lấy chi tiết 1 phiếu
 export const getSubmissionById = async (id) => {
   try {
     const { data } = await apiClient.get(`/supplier-submissions/${id}`);
     return data;
   } catch (error) {
-    throw error.response.data;
+    throw extractError(error);
   }
 };
 
-// Duyệt phiếu
 export const approveSubmission = async (id, approvalData) => {
   try {
-    const { data } = await apiClient.put(
-      `/supplier-submissions/${id}/approve`,
-      approvalData
-    );
+    const { data } = await apiClient.put(`/supplier-submissions/${id}/approve`, approvalData);
     return data;
   } catch (error) {
-    throw error.response.data;
+    throw extractError(error);
   }
 };
 
-// Từ chối phiếu
 export const rejectSubmission = async (id, rejectData) => {
   try {
-    const { data } = await apiClient.put(
-      `/supplier-submissions/${id}/reject`,
-      rejectData
-    );
+    const { data } = await apiClient.put(`/supplier-submissions/${id}/reject`, rejectData);
     return data;
   } catch (error) {
-    throw error.response.data;
+    throw extractError(error);
   }
 };

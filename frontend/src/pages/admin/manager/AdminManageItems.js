@@ -150,7 +150,7 @@ export default function AdminManageItems() {
         <FaSearch className="absolute left-3 top-3.5 text-gray-400" />
       </div>
 
-      <div className="bg-gray-900 shadow-xl rounded-lg overflow-hidden">
+      <div className="bg-gray-900 shadow-xl rounded-lg overflow-x-auto">
         <table className="min-w-full text-white">
           <thead className="bg-gray-800">
             <tr>
@@ -168,8 +168,12 @@ export default function AdminManageItems() {
               <tr key={item.id} className="hover:bg-gray-700">
                 <td className="py-3 px-4 font-medium">{item.name}</td>
                 <td className="py-3 px-4 text-gray-400">{item.category?.name || 'N/A'}</td>
-                <td className="py-3 px-4 text-gray-400">{item.unit}</td>
-                <td className="py-3 px-4 text-center font-mono text-green-400">{item.priceCoin || 0}</td>
+                <td className="py-3 px-4 text-gray-400">
+                  {(item.allowedUnits || [item.baseUnit || 'PIECE']).join(', ')}
+                </td>
+                <td className="py-3 px-4 text-center font-mono text-green-400">
+                  {item.basePriceCoin ?? item.priceCoin ?? 0}
+                </td>
                 <td className="py-3 px-4 text-center"><StockStatusBadge quantity={item.stockQuantity} /></td>
                 <td className="py-3 px-4 text-center">{item.isActive ? <span className="px-2 py-1 text-xs font-semibold bg-green-700 text-green-100 rounded-full">Kích hoạt</span> : <span className="px-2 py-1 text-xs font-semibold bg-red-700 text-red-100 rounded-full">Ẩn</span>}</td>
                 <td className="py-3 px-4 text-center">

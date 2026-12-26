@@ -6,7 +6,7 @@ import { useAuthStore } from '../store/authStore.js';
 import { Link, useNavigate } from 'react-router-dom';
 import LoginPromptModal from '../components/cart/LoginPromptModal.js';
 import { formatNumber } from '../utils/formatNumber.js';
-import { UNIT_MULTIPLIER, UNIT_LABELS } from '../utils/unitUtils.js';
+import { UNIT_MULTIPLIER, UNIT_LABELS, calculatePriceForUnit } from '../utils/unitUtils.js';
 import { FaTrash, FaPlus, FaMinus } from 'react-icons/fa';
 
 const MIN_USD_DISPLAY_THRESHOLD = 1.00;
@@ -20,7 +20,8 @@ const UNIT_COLORS = {
 
 export default function CartPage() {
   const { items, updateItemQuantity, removeItem, totalItems } = useCartStore();
-  const { user, vipLevel } = useAuthStore();
+  const user = useAuthStore((state) => state.user);
+  const vipLevel = user?.vipLevel;
 
   const navigate = useNavigate();
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
@@ -33,9 +34,7 @@ export default function CartPage() {
       const baseUnit = entry.itemData.baseUnit || 'PIECE';
       const entryUnit = entry.unit || 'PIECE';
 
-      const baseMultiplier = UNIT_MULTIPLIER[baseUnit] || 1;
-      const entryMultiplier = UNIT_MULTIPLIER[entryUnit] || 1;
-      const pricePerUnit = basePrice * (entryMultiplier / baseMultiplier);
+      const pricePerUnit = calculatePriceForUnit(basePrice, baseUnit, entryUnit);
 
       return acc + pricePerUnit * entry.quantity;
     }, 0);

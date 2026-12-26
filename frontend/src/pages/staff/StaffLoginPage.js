@@ -31,38 +31,42 @@ export default function StaffLoginPage() {
         }
 
         try {
-            const redirectPath = await login({ email, password });
-
-            // Kiểm tra role để điều hướng
+            const redirectPath = await login({ email, password }, { silentToast: true });
             const user = useAuthStore.getState().user;
 
             if (!user) {
-                toast.error('Đăng nhập thất bại');
+                toast.error(useAuthStore.getState().error || 'Đăng nhập thất bại');
                 return;
             }
 
-            // [SỬA] Chỉ cho phép STAFF và SUPPLIER đăng nhập tại đây
             if (user.role === 'CUSTOMER') {
                 toast.error('Khách hàng vui lòng đăng nhập tại /login');
-                useAuthStore.getState().logout();
+                await useAuthStore.getState().logout({ silentToast: true });
                 return;
             }
 
             if (user.role === 'ADMIN') {
                 toast.error('Admin vui lòng đăng nhập tại /admin/login');
-                useAuthStore.getState().logout();
+                await useAuthStore.getState().logout({ silentToast: true });
                 return;
             }
 
-            // Điều hướng theo role - chỉ còn STAFF và SUPPLIER
-            if (user.role === 'STAFF') {
+            if (redirectPath === '/change-password') {
+                toast.success('Đăng nhập thành công! Bạn cần đổi mật khẩu lần đầu.');
+                navigate('/change-password');
+                return;
+            }
+
+            toast.success('Đăng nhập thành công!');
+            if (user.role === 'MANAGER') {
+                navigate('/admin/dashboard');
+            } else if (user.role === 'STAFF') {
                 navigate('/staff/dashboard');
             } else if (user.role === 'SUPPLIER') {
                 navigate('/supplier/dashboard');
             }
-
         } catch (error) {
-            console.error("Login error:", error);
+            toast.error(error.message || 'Đăng nhập thất bại');
         }
     };
 

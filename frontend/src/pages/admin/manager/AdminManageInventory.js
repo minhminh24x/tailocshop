@@ -1,51 +1,47 @@
 // File: frontend/src/pages/admin/manager/AdminManageInventory.js
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import toast from 'react-hot-toast';
 import apiClient from '../../../services/apiClient';
 import { formatNumber } from '../../../utils/formatNumber';
 import { FaBox, FaHistory, FaSearch } from 'react-icons/fa';
 
+const REASON_LABELS = {
+  SUPPLIER_SUBMISSION_APPROVED: 'Nhập kho từ nhà cung cấp',
+  ORDER_FULFILLED: 'Xuất kho đơn hàng',
+  ADMIN_ADJUSTMENT: 'Điều chỉnh / Hoàn kho',
+};
+
 export default function AdminManageInventory() {
   const [items, setItems] = useState([]);
   const [logs, setLogs] = useState([]);
-  const [activeTab, setActiveTab] = useState('STOCK'); // STOCK or LOGS
+  const [activeTab, setActiveTab] = useState('STOCK');
   const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
 
-  useEffect(() => {
-    fetchData();
-  }, [activeTab]);
-
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     setIsLoading(true);
     try {
       if (activeTab === 'STOCK') {
-        // [FIX] Đổi endpoint từ /public sang /admin/all
         const res = await apiClient.get('/items/admin/all');
-        setItems(res.data || []);
+        setItems(Array.isArray(res.data) ? res.data : []);
       } else {
-        // Giả định endpoint lấy lịch sử nhập xuất kho
-        // Nếu chưa có, cần tạo backend route: /inventory/logs
-        // Ở đây ta sẽ mock data nếu API chưa có, hoặc try catch
-        try {
-          const res = await apiClient.get('/inventory/logs');
-          setLogs(res.data);
-        } catch (e) {
-          // Mock data tạm thời nếu API chưa sẵn sàng
-          setLogs([
-            { id: 1, itemName: 'Kim Cương', change: +50, reason: 'Nhập hàng', date: new Date().toISOString(), user: 'Admin' },
-            { id: 2, itemName: 'Vàng', change: -10, reason: 'Đơn hàng #123', date: new Date().toISOString(), user: 'System' },
-          ]);
-        }
+        const res = await apiClient.get('/inventory/logs', { params: { limit: 50 } });
+        const logsList = res.data?.data || res.data || [];
+        setLogs(Array.isArray(logsList) ? logsList : []);
       }
     } catch (error) {
-      toast.error('Không thể tải dữ liệu kho');
+      toast.error(error.response?.data?.message || 'Không thể tải dữ liệu kho');
+      if (activeTab === 'LOGS') setLogs([]);
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [activeTab]);
 
-  const filteredItems = items.filter(item =>
+  useEffect(() => {
+    fetchData();
+  }, [fetchData]);
+
+  const filteredItems = items.filter((item) =>
     item.name.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
@@ -53,30 +49,32 @@ export default function AdminManageInventory() {
     <div className="p-6">
       <h1 className="text-3xl font-bold text-white mb-6">Quản lý Kho hàng</h1>
 
-      {/* Tabs */}
       <div className="flex space-x-4 mb-6 border-b border-gray-700">
         <button
           onClick={() => setActiveTab('STOCK')}
-          className={`pb-2 px-4 font-semibold transition ${activeTab === 'STOCK'
-            ? 'text-pink-500 border-b-2 border-pink-500'
-            : 'text-gray-400 hover:text-white'
-            }`}
+          className={`pb-2 px-4 font-semibold transition ${
+            activeTab === 'STOCK'
+              ? 'text-pink-500 border-b-2 border-pink-500'
+              : 'text-gray-400 hover:text-white'
+          }`}
         >
           <FaBox className="inline mr-2" /> Tồn kho hiện tại
         </button>
         <button
           onClick={() => setActiveTab('LOGS')}
-          className={`pb-2 px-4 font-semibold transition ${activeTab === 'LOGS'
-            ? 'text-pink-500 border-b-2 border-pink-500'
-            : 'text-gray-400 hover:text-white'
-            }`}
+          className={`pb-2 px-4 font-semibold transition ${
+            activeTab === 'LOGS'
+              ? 'text-pink-500 border-b-2 border-pink-500'
+              : 'text-gray-400 hover:text-white'
+          }`}
         >
           <FaHistory className="inline mr-2" /> Lịch sử Nhập/Xuất
         </button>
       </div>
 
-      {/* Content */}
-      {activeTab === 'STOCK' && (
+      {isLoading ? (
+        <div className="py-12 text-center text-gray-400">Đang tải dữ liệu kho...</div>
+      ) : activeTab === 'STOCK' ? (
         <div>
           <div className="mb-4 relative">
             <input
@@ -89,65 +87,97 @@ export default function AdminManageInventory() {
             <FaSearch className="absolute left-3 top-3.5 text-gray-400" />
           </div>
 
-          <div className="bg-gray-900 shadow-lg rounded-lg overflow-hidden border border-gray-700">
+          <div className="bg-gray-900 shadow-lg rounded-lg overflow-x-auto border border-gray-700">
             <table className="min-w-full text-white">
               <thead className="bg-gray-800">
                 <tr>
                   <th className="py-3 px-4 text-left">Tên Vật phẩm</th>
-                  <th className="py-3 px-4 text-center">Đơn vị</th>
-                  <th className="py-3 px-4 text-center">Tồn kho</th>
+                  <th className="py-3 px-4 text-center">Đơn vị bán</th>
+                  <th className="py-3 px-4 text-center">Tồn kho (PIECE)</th>
                   <th className="py-3 px-4 text-center">Trạng thái</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-700">
-                {filteredItems.map(item => (
+                {filteredItems.map((item) => (
                   <tr key={item.id} className="hover:bg-gray-800">
                     <td className="py-3 px-4 font-medium">{item.name}</td>
-                    <td className="py-3 px-4 text-center text-sm text-gray-400">{item.unit}</td>
+                    <td className="py-3 px-4 text-center text-sm text-gray-400">
+                      {(item.allowedUnits || [item.baseUnit || 'PIECE']).join(', ')}
+                    </td>
                     <td className="py-3 px-4 text-center font-bold text-lg">
                       {formatNumber(item.stockQuantity)}
                     </td>
                     <td className="py-3 px-4 text-center">
                       {item.stockQuantity > 0 ? (
-                        <span className="text-green-400 text-xs font-bold px-2 py-1 bg-green-900/30 rounded-full">Còn hàng</span>
+                        <span className="text-green-400 text-xs font-bold px-2 py-1 bg-green-900/30 rounded-full">
+                          Còn hàng
+                        </span>
                       ) : (
-                        <span className="text-red-400 text-xs font-bold px-2 py-1 bg-red-900/30 rounded-full">Hết hàng</span>
+                        <span className="text-red-400 text-xs font-bold px-2 py-1 bg-red-900/30 rounded-full">
+                          Hết hàng
+                        </span>
                       )}
                     </td>
                   </tr>
                 ))}
+                {filteredItems.length === 0 && (
+                  <tr>
+                    <td colSpan="4" className="py-8 text-center text-gray-500">
+                      Không tìm thấy vật phẩm nào.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
         </div>
-      )}
-
-      {activeTab === 'LOGS' && (
-        <div className="bg-gray-900 shadow-lg rounded-lg overflow-hidden border border-gray-700">
+      ) : (
+        <div className="bg-gray-900 shadow-lg rounded-lg overflow-x-auto border border-gray-700">
           <table className="min-w-full text-white">
             <thead className="bg-gray-800">
               <tr>
                 <th className="py-3 px-4 text-left">Thời gian</th>
                 <th className="py-3 px-4 text-left">Vật phẩm</th>
-                <th className="py-3 px-4 text-center">Thay đổi</th>
+                <th className="py-3 px-4 text-center">Biến động (PIECE)</th>
+                <th className="py-3 px-4 text-center">Tồn sau GD</th>
                 <th className="py-3 px-4 text-left">Lý do</th>
                 <th className="py-3 px-4 text-left">Người thực hiện</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-700">
-              {logs.map(log => (
+              {logs.map((log) => (
                 <tr key={log.id} className="hover:bg-gray-800">
                   <td className="py-3 px-4 text-sm text-gray-400">
-                    {new Date(log.date || log.createdAt).toLocaleString()}
+                    {new Date(log.createdAt).toLocaleString('vi-VN')}
                   </td>
-                  <td className="py-3 px-4">{log.itemName || log.item?.name}</td>
-                  <td className={`py-3 px-4 text-center font-bold ${log.change > 0 ? 'text-green-400' : 'text-red-400'}`}>
-                    {log.change > 0 ? '+' : ''}{log.change}
+                  <td className="py-3 px-4 font-medium">{log.item?.name || 'N/A'}</td>
+                  <td
+                    className={`py-3 px-4 text-center font-bold ${
+                      log.quantityChange > 0 ? 'text-green-400' : 'text-red-400'
+                    }`}
+                  >
+                    {log.quantityChange > 0 ? '+' : ''}
+                    {formatNumber(log.quantityChange)}
                   </td>
-                  <td className="py-3 px-4 text-sm">{log.reason}</td>
-                  <td className="py-3 px-4 text-sm text-gray-400">{log.user || log.user?.inGameName}</td>
+                  <td className="py-3 px-4 text-center text-gray-300">
+                    {formatNumber(log.newStockQuantity)}
+                  </td>
+                  <td className="py-3 px-4 text-sm">
+                    <p>{REASON_LABELS[log.reason] || log.reason}</p>
+                    {log.notes && <p className="text-xs text-gray-400">{log.notes}</p>}
+                  </td>
+                  <td className="py-3 px-4 text-sm text-gray-300">
+                    {log.user?.inGameName || 'Hệ thống'}
+                  </td>
                 </tr>
               ))}
+              {logs.length === 0 && (
+                <tr>
+                  <td colSpan="6" className="py-8 text-center text-gray-500">
+                    Chưa có lịch sử biến động kho.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>

@@ -17,11 +17,9 @@ export default function RegisterPage() {
   const [inGameName, setInGameName] = useState('');
   const [otp, setOtp] = useState('');
 
-  // Step control (1 = info, 2 = OTP, 3 = success)
   const [step, setStep] = useState(1);
   const [otpSending, setOtpSending] = useState(false);
   const [otpVerifying, setOtpVerifying] = useState(false);
-  const [emailVerified, setEmailVerified] = useState(false);
 
   const navigate = useNavigate();
 
@@ -59,7 +57,6 @@ export default function RegisterPage() {
     try {
       await apiClient.post('/auth/verify-otp', { email, otp });
       toast.success('Xác thực thành công!');
-      setEmailVerified(true);
       setStep(3); // Chuyển sang bước đặt mật khẩu và hoàn tất
     } catch (err) {
       toast.error(err.response?.data?.message || 'Mã OTP không đúng');
@@ -72,15 +69,22 @@ export default function RegisterPage() {
   const handleCompleteRegistration = async (e) => {
     e.preventDefault();
 
-    if (!password || password.length < 6) {
-      toast.error('Mật khẩu phải có ít nhất 6 ký tự');
+    const passwordErrors = [];
+    if (!password || password.length < 8) passwordErrors.push('ít nhất 8 ký tự');
+    if (!/[A-Z]/.test(password)) passwordErrors.push('1 chữ HOA');
+    if (!/[a-z]/.test(password)) passwordErrors.push('1 chữ thường');
+    if (!/[0-9]/.test(password)) passwordErrors.push('1 chữ số');
+    if (!/[!@#$%^&*(),.?":{}|<>_\-+=[\]\\/;'`~]/.test(password)) passwordErrors.push('1 ký tự đặc biệt');
+
+    if (passwordErrors.length > 0) {
+      toast.error(`Mật khẩu yếu: cần ${passwordErrors.join(', ')}`);
       return;
     }
 
     const success = await register({ email, password, inGameName });
 
     if (success) {
-      toast.success('Đăng ký thành công!');
+      toast.success('Đăng ký thành công! Vui lòng đăng nhập.');
       setTimeout(() => {
         navigate('/login');
       }, 1500);
@@ -264,8 +268,8 @@ export default function RegisterPage() {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="w-full px-4 py-3 bg-gray-700 border border-gray-600 rounded-lg text-white focus:outline-none focus:ring-2 focus:ring-purple-500"
-                placeholder="Ít nhất 6 ký tự"
-                minLength={6}
+                placeholder="Ít nhất 8 ký tự (HOA, thường, số, ký tự đặc biệt)"
+                minLength={8}
                 required
               />
             </div>

@@ -1,30 +1,34 @@
 // server/service/item.service.js
-import prisma from '../lib/prisma.js';
-import slugify from 'slugify';
-import ApiError from '../utils/ApiError.js';
 import httpStatus from 'http-status';
-import { calculateAllUnitPrices, UNIT_MULTIPLIER } from '../utils/unitConstants.js';
+import slugify from 'slugify';
+import prisma from '../lib/prisma.js';
+import ApiError from '../utils/ApiError.js';
+import { calculateAllUnitPrices } from '../utils/unitConstants.js';
+import { parsePagination } from '../utils/pagination.js';
 
-/**
- * [NÂNG CẤP] Tạo vật phẩm mới với hỗ trợ multi-unit
- * @param {Object} itemBody
- * @returns {Promise<Item>}
- */
+const VALID_UNITS = ['PIECE', 'STACK', 'SHULKER'];
+
+const enrichItem = (item) => ({
+  ...item,
+  pricesPerUnit: calculateAllUnitPrices(item),
+});
+
 const createItem = async (itemBody) => {
   const {
     categoryId,
     name,
+    description = null,
+    thumbnailImageUrl = null,
     allowedUnits = ['PIECE'],
     baseUnit = 'PIECE',
     basePriceCoin,
     basePriceUsd,
-    // [DEPRECATED] Giữ lại để tương thích
     priceCoin,
     priceUsd,
-    ...otherData
+    stockQuantity = 0,
+    isActive = true,
   } = itemBody;
 
-  // 1. Kiểm tra xem categoryId có tồn tại không
   const category = await prisma.category.findUnique({
     where: { id: categoryId },
   });
@@ -32,50 +36,46 @@ const createItem = async (itemBody) => {
     throw new ApiError(httpStatus.NOT_FOUND, 'Danh mục không tồn tại');
   }
 
-  // 2. Tạo slug
-  const slug = slugify(name, { lower: true, strict: true, locale: 'vi' });
+  const cleanName = String(name).trim();
+  const slug = slugify(cleanName, { lower: true, strict: true, locale: 'vi' });
 
-  // 3. Kiểm tra ràng buộc unique(slug) - không còn unique với unit nữa
   const existingItem = await prisma.item.findUnique({
     where: { slug },
   });
-
   if (existingItem) {
-    throw new ApiError(
-      httpStatus.BAD_REQUEST,
-      `Vật phẩm "${name}" đã tồn tại`
-    );
+    throw new ApiError(httpStatus.BAD_REQUEST, `Vật phẩm "${cleanName}" đã tồn tại`);
   }
 
-  // 4. Validate allowedUnits
-  const validUnits = ['PIECE', 'STACK', 'SHULKER'];
-  for (const unit of allowedUnits) {
-    if (!validUnits.includes(unit)) {
+  const dedupedUnits = Array.from(new Set(allowedUnits));
+  for (const unit of dedupedUnits) {
+    if (!VALID_UNITS.includes(unit)) {
       throw new ApiError(httpStatus.BAD_REQUEST, `Đơn vị "${unit}" không hợp lệ`);
     }
   }
-
-  // 5. Validate baseUnit phải nằm trong allowedUnits
-  if (!allowedUnits.includes(baseUnit)) {
-    throw new ApiError(
-      httpStatus.BAD_REQUEST,
-      `baseUnit "${baseUnit}" phải nằm trong allowedUnits`
-    );
+  if (!dedupedUnits.includes(baseUnit)) {
+    throw new ApiError(httpStatus.BAD_REQUEST, `baseUnit "${baseUnit}" phải nằm trong allowedUnits`);
   }
 
-  // 6. Tạo item với multi-unit data
+  const resolvedCoin = basePriceCoin ?? priceCoin ?? null;
+  const resolvedUsd = basePriceUsd ?? priceUsd ?? null;
+  if ((!resolvedCoin || resolvedCoin <= 0) && (!resolvedUsd || resolvedUsd <= 0)) {
+    throw new ApiError(httpStatus.BAD_REQUEST, 'Vật phẩm phải có ít nhất giá Xu hoặc giá USD lớn hơn 0');
+  }
+
   const createdItem = await prisma.item.create({
     data: {
-      ...otherData,
-      name,
+      name: cleanName,
       slug,
-      allowedUnits,
+      description,
+      thumbnailImageUrl: thumbnailImageUrl || null,
+      allowedUnits: dedupedUnits,
       baseUnit,
-      basePriceCoin: basePriceCoin || priceCoin || null,
-      basePriceUsd: basePriceUsd || priceUsd || null,
-      // [DEPRECATED] Giữ lại để tương thích ngược
-      priceCoin: basePriceCoin || priceCoin || null,
-      priceUsd: basePriceUsd || priceUsd || null,
+      basePriceCoin: resolvedCoin,
+      basePriceUsd: resolvedUsd,
+      priceCoin: resolvedCoin,
+      priceUsd: resolvedUsd,
+      stockQuantity,
+      isActive,
       category: {
         connect: { id: categoryId },
       },
@@ -87,59 +87,41 @@ const createItem = async (itemBody) => {
     },
   });
 
-  // 7. Thêm pricesPerUnit vào response
-  return {
-    ...createdItem,
-    pricesPerUnit: calculateAllUnitPrices(createdItem)
-  };
+  return enrichItem(createdItem);
 };
 
-/**
- * [MỚI] Lấy TẤT CẢ vật phẩm cho Admin (bao gồm cả item bị ẩn)
- * @returns {Promise<Item[]>}
- */
 const getAllItemsAdmin = async () => {
-  return prisma.item.findMany({
-    // KHÔNG CÓ "where: { isActive: true }"
+  const items = await prisma.item.findMany({
     include: {
       category: {
         select: { id: true, name: true, slug: true },
       },
     },
-    orderBy: {
-      createdAt: 'desc',
-    },
+    orderBy: { createdAt: 'desc' },
   });
+  return items.map(enrichItem);
 };
 
-/**
- * [NÂNG CẤP] Lấy vật phẩm với pagination và filter
- * @param {object} query - { page, limit, categoryId, search }
- * @returns {Promise<{data: Item[], pagination: object}>}
- */
 const getAllItems = async (query = {}) => {
-  const {
-    page = 1,
-    limit = 20,
-    categoryId,
-    search,
-  } = query;
+  const { categoryId, search, sortBy } = query;
+  const { page, limit, skip, take } = parsePagination(query, { defaultLimit: 20, maxLimit: 200 });
 
-  const skip = (parseInt(page) - 1) * parseInt(limit);
-  const take = parseInt(limit);
-
-  // Build where clause
   const where = { isActive: true };
 
   if (categoryId) {
     where.categoryId = categoryId;
   }
 
-  if (search) {
-    where.name = { contains: search, mode: 'insensitive' };
+  if (search && String(search).trim()) {
+    where.name = { contains: String(search).trim(), mode: 'insensitive' };
   }
 
-  // Get total count for pagination
+  let orderBy = { createdAt: 'desc' };
+  if (sortBy === 'price-asc') orderBy = { basePriceCoin: 'asc' };
+  else if (sortBy === 'price-desc') orderBy = { basePriceCoin: 'desc' };
+  else if (sortBy === 'name-asc') orderBy = { name: 'asc' };
+  else if (sortBy === 'stock-desc') orderBy = { stockQuantity: 'desc' };
+
   const [items, total] = await Promise.all([
     prisma.item.findMany({
       where,
@@ -148,7 +130,7 @@ const getAllItems = async (query = {}) => {
           select: { id: true, name: true, slug: true },
         },
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy,
       skip,
       take,
     }),
@@ -156,55 +138,41 @@ const getAllItems = async (query = {}) => {
   ]);
 
   return {
-    data: items,
+    data: items.map(enrichItem),
     pagination: {
-      page: parseInt(page),
-      limit: parseInt(limit),
+      page,
+      limit,
       total,
       totalPages: Math.ceil(total / take),
     },
   };
 };
 
-/**
- * [SỬA] Lấy chi tiết vật phẩm bằng slug (không cần unit nữa vì slug là unique)
- * @param {string} slug
- * @returns {Promise<Item | null>}
- */
 const getItemBySlug = async (slug) => {
-  const item = await prisma.item.findUnique({
-    where: { slug },
-    include: {
-      category: true,
-    },
+  const item = await prisma.item.findFirst({
+    where: { slug, isActive: true },
+    include: { category: true },
   });
 
   if (!item) return null;
 
-  // Thêm pricesPerUnit vào response
-  return {
-    ...item,
-    pricesPerUnit: calculateAllUnitPrices(item)
-  };
+  return enrichItem(item);
 };
 
-/**
- * [SỬA] Cập nhật vật phẩm bằng ID với hỗ trợ multi-unit
- * @param {string} id
- * @param {Object} updateBody
- * @returns {Promise<Item>}
- */
 const updateItem = async (id, updateBody) => {
   const {
     name,
+    description,
+    thumbnailImageUrl,
+    categoryId,
     allowedUnits,
     baseUnit,
     basePriceCoin,
     basePriceUsd,
-    // [DEPRECATED] Giữ lại để tương thích
     priceCoin,
     priceUsd,
-    ...data
+    stockQuantity,
+    isActive,
   } = updateBody;
 
   const itemToUpdate = await prisma.item.findUnique({ where: { id } });
@@ -212,57 +180,64 @@ const updateItem = async (id, updateBody) => {
     throw new ApiError(httpStatus.NOT_FOUND, 'Không tìm thấy vật phẩm');
   }
 
-  let newSlug = itemToUpdate.slug;
+  const data = {};
 
-  // Nếu tên thay đổi, tạo slug mới
-  if (name) {
-    newSlug = slugify(name, { lower: true, strict: true, locale: 'vi' });
+  if (name !== undefined) {
+    const cleanName = String(name).trim();
+    const newSlug = slugify(cleanName, { lower: true, strict: true, locale: 'vi' });
 
-    // Kiểm tra slug mới có bị trùng không (loại trừ chính nó)
     const existingItem = await prisma.item.findFirst({
-      where: {
-        slug: newSlug,
-        NOT: { id: id }
-      },
+      where: { slug: newSlug, NOT: { id } },
     });
-
     if (existingItem) {
-      throw new ApiError(
-        httpStatus.BAD_REQUEST,
-        `Vật phẩm với tên này đã tồn tại`
-      );
+      throw new ApiError(httpStatus.BAD_REQUEST, 'Vật phẩm với tên này đã tồn tại');
     }
 
-    data.name = name;
+    data.name = cleanName;
     data.slug = newSlug;
   }
 
-  // Xử lý multi-unit fields
-  if (allowedUnits) {
-    const validUnits = ['PIECE', 'STACK', 'SHULKER'];
-    for (const unit of allowedUnits) {
-      if (!validUnits.includes(unit)) {
+  if (description !== undefined) data.description = description;
+  if (thumbnailImageUrl !== undefined) data.thumbnailImageUrl = thumbnailImageUrl || null;
+  if (stockQuantity !== undefined) data.stockQuantity = stockQuantity;
+  if (isActive !== undefined) data.isActive = isActive;
+
+  if (categoryId !== undefined) {
+    const category = await prisma.category.findUnique({ where: { id: categoryId } });
+    if (!category) {
+      throw new ApiError(httpStatus.NOT_FOUND, 'Danh mục không tồn tại');
+    }
+    data.category = { connect: { id: categoryId } };
+  }
+
+  const finalAllowedUnits = allowedUnits
+    ? Array.from(new Set(allowedUnits))
+    : itemToUpdate.allowedUnits;
+  const finalBaseUnit = baseUnit || itemToUpdate.baseUnit;
+
+  if (allowedUnits !== undefined) {
+    for (const unit of finalAllowedUnits) {
+      if (!VALID_UNITS.includes(unit)) {
         throw new ApiError(httpStatus.BAD_REQUEST, `Đơn vị "${unit}" không hợp lệ`);
       }
     }
-    data.allowedUnits = allowedUnits;
+    data.allowedUnits = finalAllowedUnits;
   }
 
-  if (baseUnit) {
-    const finalAllowedUnits = allowedUnits || itemToUpdate.allowedUnits;
-    if (!finalAllowedUnits.includes(baseUnit)) {
-      throw new ApiError(
-        httpStatus.BAD_REQUEST,
-        `baseUnit "${baseUnit}" phải nằm trong allowedUnits`
-      );
-    }
+  // Always enforce baseUnit ∈ allowedUnits invariant even if only one of the two changed
+  if (!finalAllowedUnits.includes(finalBaseUnit)) {
+    throw new ApiError(
+      httpStatus.BAD_REQUEST,
+      `baseUnit "${finalBaseUnit}" phải nằm trong allowedUnits (${finalAllowedUnits.join(', ')})`
+    );
+  }
+  if (baseUnit !== undefined) {
     data.baseUnit = baseUnit;
   }
 
-  // Xử lý giá - ưu tiên basePriceCoin/Usd, fallback về priceCoin/Usd
   if (basePriceCoin !== undefined) {
     data.basePriceCoin = basePriceCoin;
-    data.priceCoin = basePriceCoin; // Sync deprecated field
+    data.priceCoin = basePriceCoin;
   } else if (priceCoin !== undefined) {
     data.basePriceCoin = priceCoin;
     data.priceCoin = priceCoin;
@@ -270,7 +245,7 @@ const updateItem = async (id, updateBody) => {
 
   if (basePriceUsd !== undefined) {
     data.basePriceUsd = basePriceUsd;
-    data.priceUsd = basePriceUsd; // Sync deprecated field
+    data.priceUsd = basePriceUsd;
   } else if (priceUsd !== undefined) {
     data.basePriceUsd = priceUsd;
     data.priceUsd = priceUsd;
@@ -286,37 +261,24 @@ const updateItem = async (id, updateBody) => {
     },
   });
 
-  return {
-    ...updatedItem,
-    pricesPerUnit: calculateAllUnitPrices(updatedItem)
-  };
+  return enrichItem(updatedItem);
 };
-/**
- * [HÀM MỚI] Lấy các vật phẩm nổi bật (top 4 tồn kho cao nhất)
- * @returns {Promise<Item[]>}
- */
+
 const getFeaturedItems = async () => {
-  return prisma.item.findMany({
-    where: { isActive: true }, // Chỉ lấy các item đang được kích hoạt
-    orderBy: {
-      stockQuantity: 'desc', // Sắp xếp theo tồn kho GIẢM DẦN
-    },
-    take: 4, // Chỉ lấy 4 vật phẩm hàng đầu
+  const items = await prisma.item.findMany({
+    where: { isActive: true },
+    orderBy: { stockQuantity: 'desc' },
+    take: 4,
     include: {
       category: {
         select: { id: true, name: true, slug: true },
       },
     },
   });
+  return items.map(enrichItem);
 };
 
-/**
- * Xóa vật phẩm bằng ID
- * @param {string} id
- * @returns {Promise<Item>}
- */
 const deleteItem = async (id) => {
-  // Prisma sẽ ném lỗi P2003 nếu item này đã có trong 1 order_detail
   return prisma.item.delete({
     where: { id },
   });
@@ -327,7 +289,7 @@ export const itemService = {
   getAllItems,
   getAllItemsAdmin,
   getFeaturedItems,
-  getItemBySlug, // [SỬA] Đổi từ getItemBySlugAndUnit
+  getItemBySlug,
   updateItem,
   deleteItem,
 };

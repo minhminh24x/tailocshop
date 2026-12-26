@@ -17,7 +17,7 @@ import ItemReviews from '../components/item/ItemReviews.js';
 const MIN_USD_DISPLAY_THRESHOLD = 1.00;
 
 export default function ItemDetailPage() {
-  const { slug } = useParams();
+  const { slug, unit: urlUnit } = useParams();
   const [quantity, setQuantity] = useState(1);
   const [selectedUnit, setSelectedUnit] = useState(null);
   const addItemToCart = useCartStore((state) => state.addItem);
@@ -26,16 +26,18 @@ export default function ItemDetailPage() {
   const { data: item, isLoading, error: queryError } = useItem(slug);
   const error = queryError?.response?.data?.message || (queryError ? 'Không tìm thấy vật phẩm' : null);
 
-  // Set default unit khi item load xong
+  // Reset selectedUnit whenever navigating to a different item or URL unit param changes
   useEffect(() => {
-    if (item && !selectedUnit) {
-      if (item.allowedUnits?.length > 0) {
-        setSelectedUnit(item.allowedUnits[0]);
-      } else {
-        setSelectedUnit(item.baseUnit || 'PIECE');
-      }
+    if (!item) return;
+    const allowed = item.allowedUnits?.length ? item.allowedUnits : [item.baseUnit || 'PIECE'];
+    const upperUrlUnit = urlUnit ? urlUnit.toUpperCase() : null;
+    if (upperUrlUnit && allowed.includes(upperUrlUnit)) {
+      setSelectedUnit(upperUrlUnit);
+    } else {
+      setSelectedUnit(allowed[0]);
     }
-  }, [item, selectedUnit]);
+    setQuantity(1);
+  }, [item, urlUnit]);
 
   // Tính giá và stock cho unit đã chọn
   const { currentPriceCoin, currentPriceUsd, currentStock } = useMemo(() => {
@@ -135,7 +137,12 @@ export default function ItemDetailPage() {
             {allowedUnits.map((unit) => (
               <button
                 key={unit}
-                onClick={() => setSelectedUnit(unit)}
+                type="button"
+                onClick={() => {
+                  setSelectedUnit(unit);
+                  const nextStock = getStockInUnit(item.stockQuantity || 0, unit);
+                  setQuantity((prev) => (nextStock > 0 ? Math.min(prev, nextStock) : 1));
+                }}
                 className={`px-4 py-2 rounded-lg font-semibold text-sm transition-all ${selectedUnit === unit
                   ? 'bg-yellow-500 text-black shadow-lg'
                   : 'bg-gray-700 text-gray-300 hover:bg-gray-600'

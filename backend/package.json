@@ -28,8 +28,8 @@
   "scripts": {
     "start": "node -r dotenv/config server/index.js",
     "dev": "nodemon -r dotenv/config server/index.js",
-    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage",
-    "test:watch": "node --experimental-vm-modules node_modules/jest/bin/jest.js --watch"
+    "test": "node --test tests/security-and-auth.test.mjs tests/business-logic.test.mjs",
+    "test:jest": "node --experimental-vm-modules node_modules/jest/bin/jest.js --coverage"
   },
   "devDependencies": {
     "jest": "^29.7.0",

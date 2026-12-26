@@ -8,7 +8,7 @@ import toast from 'react-hot-toast';
 import apiClient from '../services/apiClient.js';
 import { FaCoins, FaDollarSign, FaTicketAlt } from 'react-icons/fa';
 import { formatNumber } from '../utils/formatNumber.js';
-import { UNIT_MULTIPLIER } from '../utils/unitUtils.js';
+import { calculatePriceForUnit } from '../utils/unitUtils.js';
 
 export default function CheckoutPage() {
   const { items, totalItems, clearCart } = useCartStore();
@@ -61,12 +61,8 @@ export default function CheckoutPage() {
       const basePriceCoin = parseFloat(entry.itemData.basePriceCoin) || parseFloat(entry.itemData.priceCoin) || 0;
       const basePriceUsd = parseFloat(entry.itemData.basePriceUsd) || parseFloat(entry.itemData.priceUsd) || 0;
 
-      const baseMultiplier = UNIT_MULTIPLIER[baseUnit] || 1;
-      const entryMultiplier = UNIT_MULTIPLIER[entryUnit] || 1;
-      const ratio = entryMultiplier / baseMultiplier;
-
-      const priceCoin = basePriceCoin * ratio;
-      const priceUsd = basePriceUsd * ratio;
+      const priceCoin = calculatePriceForUnit(basePriceCoin, baseUnit, entryUnit);
+      const priceUsd = calculatePriceForUnit(basePriceUsd, baseUnit, entryUnit);
 
       return {
         ...entry,
@@ -93,45 +89,22 @@ export default function CheckoutPage() {
       0
     );
 
-    // Luôn tính tổng Xu (chưa giảm giá) và % giảm giá
-    const totalXuEquivalent = coinOnlySubtotalXu + payableSubtotalXu;
+    const round2 = (v) => Math.round((Number(v) + Number.EPSILON) * 100) / 100;
+    const totalXuEquivalent = round2(coinOnlySubtotalXu + payableSubtotalXu);
     const discountPercent = vipLevel?.discountPercent || 0;
 
-    // Luôn tính số Xu giảm giá VIP (để hiển thị)
-    const discountAmountXu = totalXuEquivalent * (discountPercent / 100);
+    // VIP & Voucher discounts apply strictly to the COIN portion of the order (matching backend order.service.js)
+    const activeCoinSubtotal = paymentMethod === 'COIN' ? totalXuEquivalent : round2(coinOnlySubtotalXu);
+    const discountAmountXu = round2(activeCoinSubtotal * (discountPercent / 100));
+    const afterVipXu = Math.max(0, round2(activeCoinSubtotal - discountAmountXu));
+    const rawVoucherDiscount = voucherData?.discountAmount || 0;
+    const voucherDiscountXu = activeCoinSubtotal > 0 ? Math.min(rawVoucherDiscount, afterVipXu) : 0;
 
-    // [SỬA] Tính thêm voucher discount
-    const voucherDiscountXu = voucherData?.discountAmount || 0;
-
-    let finalTotalXu = 0;
-    let finalTotalUsd = 0;
-    let appliedCoinRounding = false;
-    let originalCoinTotal = 0;
-
-    if (paymentMethod === 'COIN') {
-      // Thanh toán = COIN: Giảm giá VIP + Voucher trên TỔNG XU
-      originalCoinTotal = totalXuEquivalent - discountAmountXu - voucherDiscountXu;
-      // Đảm bảo không âm
-      originalCoinTotal = Math.max(0, originalCoinTotal);
-
-      const roundedXu = Math.ceil(originalCoinTotal);
-      appliedCoinRounding = roundedXu !== originalCoinTotal;
-      finalTotalXu = roundedXu;
-
-      finalTotalUsd = 0;
-
-    } else { // paymentMethod === 'USD'
-      // Thanh toán = USD:
-      // 1. Phần Xu (coin-only) KHÔNG giảm giá
-      originalCoinTotal = coinOnlySubtotalXu;
-
-      const roundedXu = Math.ceil(originalCoinTotal);
-      appliedCoinRounding = roundedXu !== originalCoinTotal;
-      finalTotalXu = roundedXu;
-
-      // 2. Phần USD (payable) KHÔNG giảm giá
-      finalTotalUsd = payableSubtotalUsd;
-    }
+    const originalCoinTotal = Math.max(0, round2(afterVipXu - voucherDiscountXu));
+    const roundedXu = Math.ceil(originalCoinTotal);
+    const appliedCoinRounding = roundedXu !== originalCoinTotal;
+    const finalTotalXu = roundedXu;
+    const finalTotalUsd = paymentMethod === 'USD' ? round2(payableSubtotalUsd) : 0;
 
     return {
       itemsWithPrices,
@@ -156,12 +129,18 @@ export default function CheckoutPage() {
   const handleApplyVoucher = async () => {
     if (!voucherCode.trim()) return;
 
-    // Tính tổng xu để validate
-    const totalXu = orderSummary.totalXuEquivalent;
+    // Tính phần Xu thực tế của đơn để validate
+    const applicableCoinTotal =
+      paymentMethod === 'COIN' ? orderSummary.totalXuEquivalent : orderSummary.coinOnlySubtotalXu;
+
+    if (applicableCoinTotal <= 0) {
+      toast.error('Mã giảm giá chỉ áp dụng cho phần thanh toán bằng Xu.');
+      return;
+    }
 
     try {
       setIsValidatingVoucher(true);
-      const { data } = await validateVoucher(voucherCode, totalXu);
+      const { data } = await validateVoucher(voucherCode, applicableCoinTotal);
       setVoucherData(data);
       toast.success(`Áp dụng mã ${data.voucher.code} thành công!`);
     } catch (error) {
@@ -200,13 +179,12 @@ export default function CheckoutPage() {
     setError(null);
 
     try {
-      // [SỬA 1] Gói dữ liệu chính xác cho backend (theo yêu cầu mới)
+      // Gói dữ liệu chính xác cho backend (kèm voucherCode nếu đã áp dụng)
       const orderData = {
-        inGameName: inGameName,
+        inGameName: inGameName.trim(),
         deliveryTimeSlotId: selectedTimeSlot,
         preferredCurrency: currency,
-        // [BỎ] Không gửi currencyUsed ở cấp cao nhất
-        // [SỬA] Gửi unit trong order items
+        voucherCode: voucherData?.voucher?.code || null,
         items: items.map(item => {
           if (!item.itemData?.id) {
             throw new Error('Một vật phẩm trong giỏ hàng không có ID hợp lệ.');
@@ -214,13 +192,12 @@ export default function CheckoutPage() {
           return {
             itemId: item.itemData.id,
             quantity: item.quantity,
-            unit: item.unit || item.itemData.baseUnit || 'PIECE', // [THÊM] Gửi unit
+            unit: item.unit || item.itemData.baseUnit || 'PIECE',
             currencyAtPurchase: paymentMethod.toUpperCase()
           };
         }),
       };
 
-      // [SỬA 2] Gửi object orderData duy nhất
       await createOrder(orderData);
 
       toast.success('Đặt hàng thành công!');
@@ -228,8 +205,8 @@ export default function CheckoutPage() {
       navigate('/my-orders');
 
     } catch (err) {
-      // Bắt lỗi từ logic map hoặc từ API
-      const errorMsg = err.message || err.response?.data?.message || 'Đặt hàng thất bại';
+      // Ưu tiên thông báo cụ thể từ backend thay vì err.message mặc định của Axios
+      const errorMsg = err.response?.data?.message || err.message || 'Đặt hàng thất bại';
       setError(errorMsg);
       toast.error(errorMsg);
     } finally {

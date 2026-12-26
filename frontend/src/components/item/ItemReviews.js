@@ -1,5 +1,5 @@
 // File: frontend/src/components/item/ItemReviews.js
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Star, User, Send } from 'lucide-react';
 import { getItemReviews, createReview } from '../../services/reviewService.js';
 import { useAuthStore } from '../../store/authStore.js';
@@ -25,7 +25,7 @@ export default function ItemReviews({ itemId }) {
 
     const { user } = useAuthStore();
 
-    const fetchReviews = async (pageNum = 1, append = false) => {
+    const fetchReviews = useCallback(async (pageNum = 1, append = false) => {
         try {
             setIsLoading(true);
             const { data } = await getItemReviews(itemId, { page: pageNum, limit: 5 });
@@ -42,13 +42,13 @@ export default function ItemReviews({ itemId }) {
         } finally {
             setIsLoading(false);
         }
-    };
+    }, [itemId]);
 
     useEffect(() => {
         if (itemId) {
             fetchReviews();
         }
-    }, [itemId]);
+    }, [itemId, fetchReviews]);
 
     const handleLoadMore = () => {
         const nextPage = page + 1;
